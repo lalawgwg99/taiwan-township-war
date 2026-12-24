@@ -47,6 +47,35 @@ g.appendChild(questArrow);
 const fxLayer = document.createElementNS(NS, "g");
 fxLayer.setAttribute("class", "fx-layer");
 g.appendChild(fxLayer);
+// Gemini art direction: semantic faction colouring. Attackable front-line
+// towns get a red hatch overlay; player towns are navy shaded by HP;
+// non-front enemy towns are desaturated so the front reads instantly.
+const defs = document.createElementNS(NS, "defs");
+defs.innerHTML = `<pattern id="hatch" width="7" height="7" patternTransform="rotate(45)" patternUnits="userSpaceOnUse"><rect width="7" height="7" fill="rgba(184,41,32,.16)"/><line x1="0" y1="0" x2="0" y2="7" stroke="rgba(184,41,32,.75)" stroke-width="2.4"/></pattern>`;
+svg.appendChild(defs);
+const hatchLayer = document.createElementNS(NS, "g");
+hatchLayer.setAttribute("pointer-events", "none");
+g.insertBefore(hatchLayer, fxLayer);
+const townLabels = TOWNS.map(t => {
+  const el = document.createElementNS(NS, "text");
+  el.setAttribute("x", t.x); el.setAttribute("y", t.y);
+  el.setAttribute("class", "town-label");
+  el.textContent = t.name;
+  g.insertBefore(el, fxLayer);
+  return el;
+});
+const homeFlag = document.createElementNS(NS, "path");
+homeFlag.setAttribute("class", "home-flag");
+homeFlag.setAttribute("fill", "#c9973f");
+homeFlag.setAttribute("stroke", "#5c430f");
+homeFlag.setAttribute("stroke-width", "1.4");
+g.appendChild(homeFlag);
+g.appendChild(questArrow); // keep quest marker above town labels
+function placeHomeFlag() {
+  const t = TOWNS[homeIdx], s = 14 / Math.sqrt(Math.max(view.k, .5));
+  homeFlag.setAttribute("d",
+    `M ${t.x} ${t.y} l 0 ${-s} l ${s * .95} ${s * .28} l ${-s * .34} ${s * .24} l ${s * .34} ${s * .24} l ${-s * .95} ${s * .28} Z`);
+}
 
 // ---------- view (pan / zoom) ----------
 let view = { x: 0, y: 0, k: 1 };
@@ -56,6 +85,10 @@ function applyView() {
   document.querySelectorAll(".county-label").forEach(el => el.style.fontSize = fs + "px");
   selLabel.style.fontSize = Math.max(8, 19 / Math.sqrt(Math.max(view.k, 0.35))) + "px";
   questArrow.style.fontSize = Math.max(8, 13 / Math.sqrt(Math.max(view.k, 0.35))) + "px";
+  svg.classList.toggle("zoomed", view.k > 3.4);
+  svg.style.setProperty("--town-label-fs",
+    Math.max(6, 10 / Math.sqrt(Math.max(view.k, 0.35))) + "px");
+  if (typeof homeIdx === "number" && homeIdx >= 0) placeHomeFlag();
 }
 function fitBox(minx, miny, maxx, maxy) {
   const r = svg.getBoundingClientRect();
@@ -103,12 +136,13 @@ $("zfit").onclick = fit;
 $("zhome").onclick = () => zoomToTown(homeIdx, 3.2);
 
 const pointers = new Map();
-let dragMoved = 0, lastPinch = 0, lastMid = null, downTown = null;
+let dragMoved = 0, lastPinch = 0, lastMid = null, downTown = null, downXY = null;
 svg.addEventListener("pointerdown", e => {
   // Record the tapped town BEFORE setPointerCapture: capture retargets
   // pointerup to the <svg> itself, so e.target.dataset.i is lost there.
   downTown = (e.target.dataset && e.target.dataset.i !== undefined) ? +e.target.dataset.i : null;
-  svg.setPointerCapture(e.pointerId);
+  downXY = { x: e.clientX, y: e.clientY };
+  try { svg.setPointerCapture(e.pointerId); } catch (err) { /* synthetic/old pointer */ }
   pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
   dragMoved = pointers.size === 2 ? 99 : 0;
   if (pointers.size === 2) { lastPinch = 0; lastMid = null; }
@@ -142,7 +176,24 @@ function endPointer(e) {
   const wasTap = pointers.size === 1 && dragMoved <= 6;
   pointers.delete(e.pointerId);
   if (pointers.size < 2) { lastPinch = 0; lastMid = null; }
-  if (wasTap && downTown !== null) tapTown(downTown);
+  if (wasTap && downTown !== null) {
+    // Magnetic hit test: small townships are hard to tap, so a tap near an
+    // attackable enemy snaps to it instead of selecting a dead-end town.
+    let target = downTown;
+    if (state && !over && state.owner[target] !== player &&
+        !GameCore.isAttackable(state, TOWNS, player, target) && downXY) {
+      const r = svg.getBoundingClientRect();
+      let best = -1, bestD = 48;
+      GameCore.attackable(state, TOWNS, player).forEach(i => {
+        const sx = TOWNS[i].x * view.k + view.x + r.left;
+        const sy = TOWNS[i].y * view.k + view.y + r.top;
+        const d = Math.hypot(sx - downXY.x, sy - downXY.y);
+        if (d < bestD) { bestD = d; best = i; }
+      });
+      if (best >= 0) target = best;
+    }
+    tapTown(target);
+  }
   if (pointers.size === 0) { dragMoved = 0; downTown = null; }
 }
 svg.addEventListener("pointerup", endPointer);
@@ -346,6 +397,18 @@ function recommended() {
     Math.hypot(TOWNS[i].x - home.x, TOWNS[i].y - home.y) * 0.45;
   return atk.reduce((best, i) => score(i) < score(best) ? i : best, atk[0]);
 }
+function mixColor(hex, target, amt) {
+  const c = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
+  const t = [1, 3, 5].map(i => parseInt(target.slice(i, i + 2), 16));
+  return "#" + c.map((v, i) => Math.round(v + (t[i] - v) * amt)
+    .toString(16).padStart(2, "0")).join("");
+}
+function townFill(i, atk) {
+  if (state.owner[i] === player)
+    return mixColor("#8fb4d8", "#1e4f8a", Math.max(0, Math.min(1, state.hp[i] / 100)));
+  const base = COUNTIES[state.owner[i]].color;
+  return atk.has(i) ? mixColor(base, "#b82920", .38) : mixColor(base, "#9a958a", .55);
+}
 function renderTowns(changed) {
   const atk = new Set(GameCore.attackable(state, TOWNS, player));
   recoIdx = recommended();
@@ -363,15 +426,19 @@ function renderTowns(changed) {
     paths[i].classList.toggle("shielded", i === homeIdx && elapsed < shieldUntil);
     paths[i].classList.toggle("boss-target", i === bossTarget && elapsed < bossUntil);
     paths[i].classList.toggle("protected", elapsed < (protectedUntil[i] || 0));
-    if (changed && !changed.has(i) && i !== selected) return;
-    paths[i].setAttribute("fill", COUNTIES[state.owner[i]].color);
+    townLabels[i].classList.toggle("front",
+      atk.has(i) || i === homeIdx || i === selected || i === questIdx);
+    if (changed && !changed.has(i) && i !== selected && !atk.has(i) && state.owner[i] !== player) return;
+    paths[i].setAttribute("fill", townFill(i, atk));
     paths[i].classList.toggle("sel", i === selected);
     paths[i].classList.toggle("home", i === homeIdx);
   });
+  hatchLayer.innerHTML = [...atk].map(i => `<path d="${TOWNS[i].d}" fill="url(#hatch)"/>`).join("");
+  placeHomeFlag();
   const reco = $("reco");
   if (recoIdx >= 0 && !over) {
     reco.disabled = false;
-    reco.textContent = `打推薦目標：${TOWNS[recoIdx].county}${TOWNS[recoIdx].name}（血量 ${state.hp[recoIdx]}，好打）`;
+    reco.textContent = `鎖定最近前線：${TOWNS[recoIdx].county}${TOWNS[recoIdx].name}（血量 ${state.hp[recoIdx]}）`;
   } else { reco.disabled = true; reco.textContent = "目前沒有可打的接壤敵區"; }
 }
 function renderPanel() {
@@ -737,7 +804,7 @@ function gainExp(n, why) {
   while (char.exp >= expNeed(char.lv)) {
     char.exp -= expNeed(char.lv);
     char.lv++;
-    splash(`升級！Lv${char.lv} ${titleOf(char.lv)}`);
+    splash(`升級！Lv${char.lv} ${titleOf(char.lv)}`, "level");
     feed(`你升到 Lv${char.lv}，攻擊力變強了！`, "good", "系統");
     beep(1175, .25, "triangle"); buzz([60, 40, 60]);
     const unlocked = SKILLS.find(sk => sk.unlock === char.lv);
@@ -746,7 +813,11 @@ function gainExp(n, why) {
   if (why) feed(`經驗 +${n}（${why}）`, null, "系統");
   saveChar(); renderChar();
 }
-function addCoins(n) { char.coins += n; saveChar(); renderChar(); }
+function addCoins(n) {
+  char.coins += n; saveChar(); renderChar();
+  const el = $("coins");
+  el.classList.remove("pop"); void el.offsetWidth; el.classList.add("pop");
+}
 function renderChar() {
   const initial = COUNTIES[player].name[0];
   $("charBadge").textContent = initial;
