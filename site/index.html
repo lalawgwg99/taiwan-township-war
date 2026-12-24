@@ -14,24 +14,37 @@
 
   <!-- 頂部細條：一行講完遊戲名、單人原型、領地、倒數 -->
   <header class="topbar">
-    <div class="brand">
-      <h1>鄉鎮領土戰</h1>
-      <span class="proto">單人原型・電腦軍團代打</span>
-    </div>
+    <button type="button" id="charCard" class="char-card" aria-haspopup="true" aria-label="我的角色">
+      <span class="badge" id="charBadge" aria-hidden="true">高</span>
+      <span class="char-meta">
+        <span class="char-line"><strong id="charName">守護者</strong><span class="char-lv" id="charLv">Lv1</span></span>
+        <span class="expbar" aria-hidden="true"><i id="expFill"></i></span>
+        <span class="proto">單人原型・電腦軍團代打</span>
+      </span>
+    </button>
     <div class="topstats" aria-label="戰況數字">
       <span class="ts"><i>領地</i><strong id="land">–</strong></span>
-      <span class="ts"><i>攻下</i><strong id="caps">0</strong></span>
-      <span class="ts"><i>被攻陷</i><strong id="loss">0</strong></span>
+      <span class="ts caps-ts"><i>攻下</i><strong id="caps">0</strong></span>
+      <span class="ts"><i>金幣</i><strong id="coins">0</strong></span>
     </div>
     <div class="topclock">
       <strong id="clock">10:00</strong>
-      <span class="event-chip" id="eventChip">狂熱 60s</span>
+      <span class="event-chip" id="eventChip">攻擊加倍 60s後</span>
     </div>
     <button type="button" id="menuBtn" class="topbtn" aria-haspopup="true">選家鄉</button>
   </header>
 
-  <!-- 戰況播報：只顯示最新一則 -->
+  <!-- 任務追蹤：隨時知道下一步要幹嘛 -->
+  <div class="goalbar" id="goalbar">目標：攻下更多鄉鎮，守住家鄉</div>
+
+  <!-- 大字回饋：攻下/升級/任務完成 -->
+  <div class="splash" id="splash" aria-hidden="true"></div>
+
+  <!-- 世界頻道：系統與陣營戰報（電腦軍團播報，非真人聊天） -->
   <div class="feed" aria-live="polite" aria-label="即時戰況播報"><ul id="feedList"></ul></div>
+
+  <!-- 排行榜常駐小榜：前三名＋我方名次 -->
+  <div class="rankmini" id="rankMini" aria-label="縣市排行榜前三名"></div>
 
   <!-- 警報細條 -->
   <div class="alarm" id="alarm" hidden>
@@ -57,9 +70,51 @@
     </div>
     <div class="hpbar" aria-hidden="true"><i id="hpFill"></i></div>
     <button type="button" id="act" class="act" disabled>先選鄉鎮</button>
+    <div class="skill-row" id="skillRow" aria-label="技能與道具"></div>
     <button type="button" id="reco" class="reco">打推薦目標（最弱接壤敵區）</button>
     <p class="msg" id="msg" role="status"></p>
   </section>
+
+  <!-- 開場引導：三步看懂，之後可在說明裡重看 -->
+  <div class="guide" id="guide" hidden role="dialog" aria-label="怎麼玩">
+    <div class="guide-card">
+      <h2>守住你的家鄉！</h2>
+      <ol class="guide-steps">
+        <li><div><strong>你是<span id="guideCounty">高雄市</span>的守護者</strong><span>家鄉是<span id="guideHome">鳳山區</span>，地圖上閃紅框的是敵人</span></div></li>
+        <li><div><strong>點紅框敵區就打</strong><span>血量打到 0 就變你的，還會掉金幣和寶物</span></div></li>
+        <li><div><strong>升級學技能變強</strong><span>攻下越多鄉鎮排名越高，守住家鄉別被攻陷</span></div></li>
+      </ol>
+      <button type="button" id="guideStart" class="guide-start">開始打</button>
+      <p class="guide-note">單人原型：敵人先由電腦軍團代打，真多人版還沒接。</p>
+    </div>
+  </div>
+
+  <!-- 角色抽屜：角色卡、任務清單、背包、陣營貢獻 -->
+  <aside class="drawer" id="charDrawer" hidden aria-label="我的角色">
+    <div class="drawer-head">
+      <h2>我的角色</h2>
+      <button type="button" class="closebtn" data-close aria-label="關閉">✕</button>
+    </div>
+    <div class="char-full">
+      <span class="badge big" id="charBadge2" aria-hidden="true">高</span>
+      <div class="char-full-meta">
+        <p class="char-full-name"><span id="charTitle">新兵</span>・<span id="charName2">守護者</span></p>
+        <p class="char-sub" id="charSub">Lv1・經驗 0/60</p>
+        <span class="expbar wide" aria-hidden="true"><i id="expFill2"></i></span>
+        <p class="char-sub" id="charFaction">陣營：高雄市・貢獻 0</p>
+      </div>
+    </div>
+    <label class="field">改名字
+      <input id="nameInput" maxlength="10" placeholder="輸入你的名字">
+    </label>
+    <button type="button" id="nameSave" class="share">儲存名字</button>
+    <h2>任務清單</h2>
+    <ul class="quest-list" id="questList"></ul>
+    <h2>背包</h2>
+    <p class="char-sub" id="bagLine">補血包 0・攻擊加倍卡 0（在地圖下方快捷欄點了就用）</p>
+    <h2>稱號之路</h2>
+    <p class="char-sub">新兵 → 守衛 → 守護者 → 領主 → 王者，升級自動晉升。</p>
+  </aside>
 
   <!-- 選家鄉抽屜：搜尋、排行、求援都收在這裡，不常駐佔版面 -->
   <div class="scrim" id="scrim" hidden></div>
@@ -81,7 +136,7 @@
         <select id="townSel"></select>
       </label>
     </div>
-    <button type="button" id="start" class="start">開始新的一季</button>
+    <button type="button" id="start" class="start">重新開始一局</button>
     <button type="button" id="share" class="share">複製求援文</button>
     <p class="clicks-line">本季點擊 <strong id="clicks">0</strong> 下（每秒最多算 8 下）</p>
     <h2>縣市戰況排行</h2>
@@ -96,12 +151,14 @@
     </div>
     <p class="notice">這是單人原型：地圖和規則是真的，敵人先由電腦軍團代打。真多人連線版還沒接。</p>
     <ul class="rules">
-      <li>點閃爍邊框的敵區直接攻擊，點自己鄉鎮補強；按住攻擊鈕可連打。</li>
+      <li>點閃紅框的敵區直接攻擊，點自己鄉鎮補血；按住攻擊鈕可連打。攻下鄉鎮掉金幣和寶物，賺經驗升級學技能。</li>
       <li>只能打跟我方領地接壤的敵區，血打到 0 就插旗。</li>
       <li>守家鄉、搶回故土有 1.5 倍。離島靠渡輪航線接壤，地圖上虛線就是航線。</li>
       <li>手指拖曳移動地圖、雙指縮放；「全台」看金門馬祖，「家鄉」跳回家鄉。</li>
-      <li>正式版每晚 20:00–22:00 開戰，7 晚一季累積結算；不課金加倍，輸贏靠人多和手速。</li>
+      <li>這一局 10 分鐘，時間到看誰的鄉鎮最多。正式版每晚八點開戰、連打 7 晚累積；不課金加倍，輸贏靠人多和手速。</li>
+      <li>世界頻道是系統和電腦陣營的戰報，不是真人聊天。</li>
     </ul>
+    <button type="button" id="replayGuide" class="share">重看三步引導</button>
     <p class="src">地圖界線：內政部鄉鎮市區界線（政府資料開放平臺），經 taiwan-atlas（MIT）轉檔。縣市對戰純屬好玩，不代表地區優劣或政治立場。</p>
   </aside>
 </main>
