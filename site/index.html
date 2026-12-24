@@ -23,14 +23,21 @@
 
 <main class="layout">
   <section class="mapwrap" aria-label="台灣地圖">
-    <svg id="map" role="application" aria-label="台灣368鄉鎮市區地圖，可縮放平移，點選鄉鎮攻擊或補強"></svg>
+    <svg id="map" role="application" aria-label="台灣368鄉鎮市區地圖，可縮放平移，點敵區直接攻擊，點自己鄉鎮補強"></svg>
+    <div class="feed" aria-live="polite" aria-label="即時戰況播報"><ul id="feedList"></ul></div>
+    <div class="event-chip" id="eventChip">狂熱加倍倒數 60 秒</div>
+    <div class="alarm" id="alarm" hidden>
+      <span id="alarmText">家鄉告急！</span>
+      <button type="button" id="defendBtn">去防守</button>
+    </div>
     <div class="maptools">
       <button type="button" id="zin" aria-label="放大地圖">＋</button>
       <button type="button" id="zout" aria-label="縮小地圖">－</button>
       <button type="button" id="zfit">全台</button>
       <button type="button" id="zhome">家鄉</button>
+      <button type="button" id="soundBtn" aria-pressed="false">音效關</button>
     </div>
-    <p class="maphint">手指拖曳移動、雙指縮放。閃爍邊框的是可以打的接壤敵區。</p>
+    <p class="maphint">點閃爍邊框的敵區直接攻擊，點自己鄉鎮補強；按住攻擊鈕可連打。手指拖曳移動、雙指縮放。</p>
   </section>
 
   <aside class="panel">
@@ -48,6 +55,7 @@
       <div class="hpbar" aria-hidden="true"><i id="hpFill"></i></div>
     </div>
     <button type="button" id="act" class="act" disabled>先選鄉鎮</button>
+    <button type="button" id="reco" class="reco">打推薦目標（最弱接壤敵區）</button>
     <p class="msg" id="msg" role="status">選好家鄉，按「開始新的一季」就開打。</p>
 
     <h2>選你的家鄉</h2>

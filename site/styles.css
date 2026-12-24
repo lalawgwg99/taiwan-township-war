@@ -95,3 +95,59 @@ button.cand{display:block;width:100%;min-height:48px;margin-top:8px;padding:10px
   #map{height:calc(100vh - 190px);min-height:560px}
   .panel{position:sticky;top:16px}
 }
+
+/* ===== 即時戰況 HUD：紙面軍事地圖方向（學 territorial.io 色塊擴散、
+   Plague Inc. 新聞播報條、Risk 粗邊界+數字辨識；淺底紙面、墨色 HUD） ===== */
+#map{background:
+  repeating-linear-gradient(0deg,rgba(29,39,51,.05) 0 1px,transparent 1px 44px),
+  repeating-linear-gradient(90deg,rgba(29,39,51,.05) 0 1px,transparent 1px 44px),
+  var(--sea)}
+.town{stroke:rgba(29,39,51,.45);stroke-width:.8;transition:fill .45s}
+.town.atk{stroke:var(--accent);stroke-width:2.6}
+.town.reco{stroke:#b8860b;stroke-width:3.6;animation:pulse .7s ease-in-out infinite}
+.town.threat{stroke:#e02020;stroke-width:3.4;animation:pulse .45s ease-in-out infinite}
+.town.hitflash{stroke:#fff;stroke-width:4}
+.feed{position:absolute;top:10px;left:10px;max-width:min(78%,340px);pointer-events:none;
+  background:rgba(29,39,51,.88);color:#f6f1e7;border-radius:10px;padding:8px 11px}
+.feed ul{list-style:none;margin:0;padding:0;font-size:13px;line-height:1.45}
+.feed li{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;opacity:.55}
+.feed li:first-child{opacity:1;font-weight:700}
+.feed li.bad{color:#ffb3a3}
+.feed li.good{color:#b7e4c7}
+.feed .t{font-variant-numeric:tabular-nums;opacity:.7;margin-right:6px;font-size:12px}
+.event-chip{position:absolute;top:10px;right:10px;pointer-events:none;
+  background:var(--card);color:var(--ink);border:1.5px solid var(--ink);border-radius:10px;
+  padding:7px 10px;font-size:13px;font-weight:800;font-variant-numeric:tabular-nums}
+.event-chip.frenzy{background:var(--accent);border-color:var(--accent);color:#fff;
+  animation:pulse .6s ease-in-out infinite}
+.alarm{position:absolute;left:10px;right:10px;bottom:100px;display:flex;gap:10px;align-items:center;
+  background:#a31616;color:#fff;border-radius:10px;padding:9px 12px;font-weight:800;font-size:15px}
+.alarm span{flex:1}
+.alarm button{min-height:44px;padding:6px 16px;font-size:15px;font-weight:800;cursor:pointer;
+  background:#fff;color:#a31616;border:none;border-radius:9px}
+button.reco{width:100%;min-height:48px;margin-top:10px;font-size:15.5px;font-weight:700;
+  background:transparent;color:var(--ink);border:1.5px dashed #b8860b;border-radius:12px;cursor:pointer}
+.stats strong.pop{animation:pop .35s ease}
+@keyframes pop{40%{transform:scale(1.28);color:var(--accent)}}
+.hpbar i{transition:width .12s linear}
+button.act:active{transform:scale(.985)}
+/* 攻擊特效層 */
+.fx-proj{pointer-events:none}
+.fx-trail{pointer-events:none;stroke-linecap:round}
+.fx-ring{pointer-events:none;fill:none;transform-box:fill-box;transform-origin:center}
+.fx-dmg{pointer-events:none;font-weight:900;text-anchor:middle;
+  paint-order:stroke;stroke:#fffdf7;stroke-width:4}
+.fx-flag{pointer-events:none;font-weight:900;text-anchor:middle;
+  paint-order:stroke;stroke:#fffdf7;stroke-width:4}
+@media (prefers-reduced-motion:reduce){
+  .town.reco,.town.threat,.event-chip.frenzy{animation:none}
+  .town{transition:none}
+  .stats strong.pop{animation:none}
+}
+@media (max-width:899px){
+  .feed{max-width:72%;padding:6px 9px}
+  .feed ul{font-size:12.5px}
+  .feed li:nth-child(n+4){display:none}
+  .event-chip{font-size:12.5px;padding:6px 8px}
+  .alarm{bottom:96px;font-size:14px}
+}
