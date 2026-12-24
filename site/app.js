@@ -84,11 +84,15 @@ $("zfit").onclick = fit;
 $("zhome").onclick = () => zoomToTown(homeIdx, 3.2);
 
 const pointers = new Map();
-let dragMoved = 0, lastPinch = 0;
+let dragMoved = 0, lastPinch = 0, lastMid = null, downTown = null;
 svg.addEventListener("pointerdown", e => {
+  // Record the tapped town BEFORE setPointerCapture: capture retargets
+  // pointerup to the <svg> itself, so e.target.dataset.i is lost there.
+  downTown = (e.target.dataset && e.target.dataset.i !== undefined) ? +e.target.dataset.i : null;
   svg.setPointerCapture(e.pointerId);
   pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-  dragMoved = 0;
+  dragMoved = pointers.size === 2 ? 99 : 0;
+  if (pointers.size === 2) { lastPinch = 0; lastMid = null; }
 });
 svg.addEventListener("pointermove", e => {
   if (!pointers.has(e.pointerId)) return;
@@ -102,21 +106,32 @@ svg.addEventListener("pointermove", e => {
     const [p1, p2] = [...pointers.values()];
     const d = Math.hypot(p1.x - p2.x, p1.y - p2.y);
     const r = svg.getBoundingClientRect();
-    if (lastPinch) zoomAt((p1.x + p2.x) / 2 - r.left, (p1.y + p2.y) / 2 - r.top, d / lastPinch);
+    const mid = { x: (p1.x + p2.x) / 2 - r.left, y: (p1.y + p2.y) / 2 - r.top };
+    if (lastPinch && lastMid) {
+      // Pan by midpoint movement first, then zoom around the midpoint,
+      // so the map point under the fingers stays under the fingers.
+      view.x += mid.x - lastMid.x;
+      view.y += mid.y - lastMid.y;
+      zoomAt(mid.x, mid.y, d / lastPinch);
+    }
     lastPinch = d;
+    lastMid = mid;
     dragMoved = 99;
   }
 });
 function endPointer(e) {
   const wasTap = pointers.size === 1 && dragMoved <= 6;
   pointers.delete(e.pointerId);
-  if (pointers.size < 2) lastPinch = 0;
-  if (wasTap && e.target.dataset && e.target.dataset.i !== undefined) {
-    select(+e.target.dataset.i);
-  }
+  if (pointers.size < 2) { lastPinch = 0; lastMid = null; }
+  if (wasTap && downTown !== null) select(downTown);
+  if (pointers.size === 0) { dragMoved = 0; downTown = null; }
 }
 svg.addEventListener("pointerup", endPointer);
-svg.addEventListener("pointercancel", e => { pointers.delete(e.pointerId); lastPinch = 0; });
+svg.addEventListener("pointercancel", e => {
+  pointers.delete(e.pointerId);
+  lastPinch = 0; lastMid = null;
+  if (pointers.size === 0) { dragMoved = 0; downTown = null; }
+});
 svg.addEventListener("wheel", e => {
   e.preventDefault();
   const r = svg.getBoundingClientRect();
@@ -133,10 +148,39 @@ function fillTowns(ci) {
 countySel.onchange = () => fillTowns(+countySel.value);
 const dl = $("townlist");
 TOWNS.forEach(t => dl.appendChild(new Option(t.county + t.name)));
+function pickTown(i) {
+  $("candidates").innerHTML = "";
+  setPicker(i); select(i); zoomToTown(i, 3.2);
+}
+let lastSearchV = "";
 $("search").addEventListener("change", e => {
   const v = e.target.value.trim();
-  const i = TOWNS.findIndex(t => t.county + t.name === v || t.name === v);
-  if (i >= 0) { setPicker(i); select(i); zoomToTown(i, 3.2); }
+  if (v === lastSearchV) return; // blur re-fires change; don't rebuild candidates mid-click
+  lastSearchV = v;
+  const box = $("candidates");
+  box.innerHTML = "";
+  if (!v) return;
+  const exact = TOWNS.findIndex(t => t.county + t.name === v);
+  if (exact >= 0) { pickTown(exact); return; }
+  const hits = TOWNS.map((t, i) => i).filter(i => TOWNS[i].name === v);
+  if (hits.length === 1) { pickTown(hits[0]); return; }
+  if (hits.length > 1) {
+    // Same town name in several counties (e.g. 東區 x4): let the player choose.
+    const label = document.createElement("p");
+    label.className = "cand-label";
+    label.textContent = `有 ${hits.length} 個「${v}」，你找的是哪一個？`;
+    box.appendChild(label);
+    hits.forEach(i => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "cand";
+      b.textContent = TOWNS[i].county + TOWNS[i].name;
+      b.onclick = () => pickTown(i);
+      box.appendChild(b);
+    });
+    return;
+  }
+  say(`找不到「${v}」，換個寫法試試，例如「高雄市鳳山區」。`);
 });
 function setPicker(i) {
   countySel.value = TOWNS[i].c;
@@ -259,7 +303,20 @@ $("share").onclick = async () => {
   } catch (e) { say(txt); }
 };
 
-window.addEventListener("resize", fitMain);
+let lastMapSize = null;
+window.addEventListener("resize", () => {
+  // Keep the current view centre and zoom; only the first load fits the map.
+  const r = svg.getBoundingClientRect();
+  if (lastMapSize && (r.width !== lastMapSize.w || r.height !== lastMapSize.h)) {
+    const cx = (lastMapSize.w / 2 - view.x) / view.k;
+    const cy = (lastMapSize.h / 2 - view.y) / view.k;
+    view.x = r.width / 2 - cx * view.k;
+    view.y = r.height / 2 - cy * view.k;
+    applyView();
+  }
+  lastMapSize = { w: r.width, h: r.height };
+});
 homeIdx = defaultHome; player = TOWNS[homeIdx].c;
 state = GameCore.createState(TOWNS);
 fitMain(); selected = homeIdx; renderTowns(null); renderPanel();
+{ const r = svg.getBoundingClientRect(); lastMapSize = { w: r.width, h: r.height }; }
