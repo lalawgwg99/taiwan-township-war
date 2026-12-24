@@ -1,59 +1,138 @@
+/* 地圖即遊戲：地圖佔滿畫面，文字全是浮在地圖上的 HUD。
+   紙面軍事地圖方向（territorial.io 色塊、Plague Inc. 播報、Risk 粗邊界），
+   淺底紙面、墨色 HUD、少框、不用橢圓膠囊鈕、不用 emoji 圖示。 */
 :root{
   --paper:#f6f1e7; --ink:#1d2733; --muted:#5c6672; --accent:#c8402a;
   --sea:#dfe9e4; --line:#d8cfbc; --card:#fffdf7;
+  --topbar-h:52px;
+  --dock-pad-bottom:calc(10px + env(safe-area-inset-bottom, 0px));
 }
 *{box-sizing:border-box}
+html,body{height:100%}
 html{-webkit-text-size-adjust:100%}
-body{margin:0;background:var(--paper);color:var(--ink);
+body{margin:0;background:var(--sea);color:var(--ink);overflow:hidden;
   font-family:"Noto Sans TC","PingFang TC","Microsoft JhengHei",sans-serif;
-  font-size:16px;line-height:1.55}
-.head{display:flex;justify-content:space-between;align-items:flex-end;gap:16px;
-  padding:20px 16px 6px;max-width:1440px;margin:0 auto}
-h1{font-family:"Noto Serif TC","Songti TC",serif;font-size:27px;line-height:1.2;margin:0}
-.sub{margin:6px 0 0;color:var(--muted);font-size:15px}
-.season{text-align:right;flex:none}
-.season-label{display:block;font-size:13px;color:var(--muted)}
-.season strong{font-size:34px;line-height:1.1;font-variant-numeric:tabular-nums}
-.notice{max-width:1440px;margin:8px auto 0;padding:0 16px;color:var(--accent);font-size:14px;font-weight:600}
-.layout{max-width:1440px;margin:0 auto;padding:14px 16px 40px;display:grid;gap:22px}
-.mapwrap{position:relative}
-#map{display:block;width:100%;height:62vh;min-height:430px;background:var(--sea);
-  border:1px solid var(--line);border-radius:14px;touch-action:none;cursor:grab}
+  font-size:16px;line-height:1.5}
+button{font-family:inherit}
+.stage{position:fixed;inset:0;height:100dvh}
+#map{position:absolute;inset:0;display:block;width:100%;height:100%;
+  touch-action:none;cursor:grab;
+  background:
+    repeating-linear-gradient(0deg,rgba(29,39,51,.05) 0 1px,transparent 1px 44px),
+    repeating-linear-gradient(90deg,rgba(29,39,51,.05) 0 1px,transparent 1px 44px),
+    var(--sea)}
 #map:active{cursor:grabbing}
-.town{stroke:#fffdf7;stroke-width:.7;cursor:pointer}
-.town.atk{stroke:var(--accent);stroke-width:2.3;animation:pulse 1.1s ease-in-out infinite}
+.town{stroke:rgba(29,39,51,.45);stroke-width:.8;cursor:pointer;transition:fill .45s}
+.town.atk{stroke:var(--accent);stroke-width:2.6;animation:pulse 1.1s ease-in-out infinite}
+.town.reco{stroke:#b8860b;stroke-width:3.6;animation:pulse .7s ease-in-out infinite}
+.town.threat{stroke:#e02020;stroke-width:3.4;animation:pulse .45s ease-in-out infinite}
 .town.home{stroke:#1d2733;stroke-width:1.8;stroke-dasharray:5 3}
 .town.sel{stroke:#1d2733;stroke-width:3.2}
 .town.home.sel{stroke:var(--accent);stroke-width:3.4;stroke-dasharray:none}
+.town.hitflash{stroke:#fff;stroke-width:4}
 @keyframes pulse{50%{stroke-opacity:.25}}
-@media (prefers-reduced-motion:reduce){.town.atk{animation:none}}
 .county-label{font-size:17px;font-weight:700;fill:#1d2733;paint-order:stroke;
   stroke:rgba(246,241,231,.85);stroke-width:3.5;pointer-events:none;text-anchor:middle}
 .sel-label-svg{font-size:19px;font-weight:800;fill:#1d2733;paint-order:stroke;
   stroke:#fffdf7;stroke-width:4;pointer-events:none;text-anchor:middle}
 .ferry{stroke:#7a8b99;stroke-width:1.2;stroke-dasharray:4 4;fill:none;pointer-events:none}
-.maptools{position:absolute;bottom:44px;left:10px;display:flex;gap:6px}
-.maptools button{min-width:44px;min-height:44px;padding:6px 10px;font-size:15px;
-  background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:10px;cursor:pointer}
-.maphint{margin:8px 2px 0;color:var(--muted);font-size:13.5px}
-.panel h2{font-size:19px;margin:26px 0 10px}
-.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
-.stats span{display:block;font-size:13px;color:var(--muted)}
-.stats strong{font-size:30px;line-height:1.15;font-variant-numeric:tabular-nums}
-.selected{margin-top:18px}
-.sel-label{margin:0;font-size:13px;color:var(--muted)}
-.sel-name{margin:2px 0 0;font-size:26px;font-weight:800;line-height:1.25}
-.sel-info{margin:4px 0 0;color:var(--muted);font-size:14.5px}
-.hpbar{height:8px;background:#e7ddc9;border-radius:4px;margin-top:10px;overflow:hidden}
-.hpbar i{display:block;height:100%;width:0;background:var(--accent);transition:width .15s}
-button.act,button.start,button.share{width:100%;min-height:52px;margin-top:14px;
-  font-size:17px;font-weight:700;border-radius:12px;cursor:pointer}
-button.act{background:var(--accent);color:#fff;border:1px solid var(--accent)}
+.fx-proj,.fx-trail,.fx-ring,.fx-dmg,.fx-flag{pointer-events:none}
+.fx-trail{stroke-linecap:round}
+.fx-ring{fill:none;transform-box:fill-box;transform-origin:center}
+.fx-dmg,.fx-flag{font-weight:900;text-anchor:middle;paint-order:stroke;stroke:#fffdf7;stroke-width:4}
+
+/* ===== 頂部細條 ===== */
+.topbar{position:absolute;top:0;left:0;right:0;z-index:20;
+  display:flex;align-items:center;gap:10px;
+  min-height:var(--topbar-h);
+  padding:calc(4px + env(safe-area-inset-top, 0px)) 10px 4px;
+  background:rgba(246,241,231,.94);border-bottom:1px solid var(--line)}
+.brand{flex:none;line-height:1.15}
+.brand h1{font-family:"Noto Serif TC","Songti TC",serif;font-size:16px;margin:0;white-space:nowrap}
+.proto{display:block;font-size:10px;font-weight:700;color:var(--accent);white-space:nowrap}
+.topstats{display:flex;gap:12px;margin-left:auto}
+.ts{display:flex;align-items:baseline;gap:4px;white-space:nowrap}
+.ts i{font-style:normal;font-size:11px;color:var(--muted)}
+.ts strong{font-size:21px;line-height:1;font-variant-numeric:tabular-nums;display:inline-block}
+.ts strong.pop{animation:pop .35s ease}
+@keyframes pop{40%{transform:scale(1.28);color:var(--accent)}}
+.topclock{flex:none;text-align:right;line-height:1.15}
+.topclock strong{display:block;font-size:19px;line-height:1.05;font-variant-numeric:tabular-nums}
+.event-chip{display:block;font-size:11px;font-weight:800;color:var(--muted);
+  font-variant-numeric:tabular-nums;white-space:nowrap}
+.event-chip.frenzy{color:var(--accent);animation:pulse .6s ease-in-out infinite}
+.topbtn{flex:none;min-height:44px;padding:6px 12px;font-size:14.5px;font-weight:700;
+  background:var(--card);color:var(--ink);border:1px solid var(--ink);border-radius:10px;cursor:pointer}
+.topbtn.icon{min-width:44px;padding:6px 0;font-size:17px}
+
+/* ===== 戰況播報：最新一則 ===== */
+.feed{position:absolute;z-index:15;left:10px;right:10px;
+  top:calc(var(--topbar-h) + env(safe-area-inset-top, 0px) + 8px);
+  pointer-events:none}
+.feed ul{list-style:none;margin:0;padding:0}
+.feed li{display:inline-block;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  background:rgba(29,39,51,.88);color:#f6f1e7;border-radius:8px;padding:5px 10px;
+  font-size:13px;line-height:1.4;vertical-align:top}
+.feed li:nth-child(n+2){display:none}
+.feed li.bad{color:#ffb3a3}
+.feed li.good{color:#b7e4c7}
+.feed .t{font-variant-numeric:tabular-nums;opacity:.7;margin-right:6px;font-size:12px}
+
+/* ===== 警報細條：浮在操作區上方 ===== */
+.alarm{position:absolute;z-index:16;left:10px;right:10px;
+  bottom:calc(212px + env(safe-area-inset-bottom, 0px));
+  display:flex;gap:10px;align-items:center;
+  background:rgba(163,22,22,.95);color:#fff;border-radius:10px;padding:4px 6px 4px 12px;
+  font-weight:800;font-size:13.5px}
+.alarm[hidden]{display:none}
+.alarm span{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.alarm button{flex:none;min-height:44px;padding:6px 16px;font-size:15px;font-weight:800;cursor:pointer;
+  background:#fff;color:#a31616;border:none;border-radius:9px}
+
+/* ===== 地圖工具：右側直排 ===== */
+.maptools{position:absolute;z-index:15;right:10px;top:50%;transform:translateY(-58%);
+  display:flex;flex-direction:column;gap:6px}
+.maptools button{min-width:48px;min-height:44px;padding:6px 8px;font-size:14.5px;font-weight:600;
+  background:rgba(255,253,247,.94);color:var(--ink);border:1px solid var(--line);
+  border-radius:10px;cursor:pointer}
+
+/* ===== 底部操作區 ===== */
+.dock{position:absolute;z-index:20;left:10px;right:10px;
+  bottom:var(--dock-pad-bottom);
+  background:rgba(246,241,231,.96);border:1px solid var(--line);border-radius:14px;
+  padding:10px 12px 12px}
+.dock-head{display:flex;align-items:baseline;gap:10px;min-width:0}
+.sel-name{margin:0;font-size:20px;font-weight:800;line-height:1.2;white-space:nowrap}
+.sel-info{margin:0;flex:1;min-width:0;color:var(--muted);font-size:13px;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hpbar{height:7px;background:#e7ddc9;border-radius:4px;margin-top:7px;overflow:hidden}
+.hpbar i{display:block;height:100%;width:0;background:var(--accent);transition:width .12s linear}
+button.act{width:100%;min-height:56px;margin-top:9px;font-size:18px;font-weight:800;
+  background:var(--accent);color:#fff;border:1px solid var(--accent);border-radius:12px;cursor:pointer;
+  touch-action:none;-webkit-user-select:none;user-select:none}
 button.act:disabled{background:#cfc6b2;border-color:#cfc6b2;color:#6d675a;cursor:default}
-button.start{background:var(--ink);color:#fff;border:1px solid var(--ink)}
-button.share{background:transparent;color:var(--ink);border:1px solid var(--ink)}
-.msg{min-height:24px;margin:12px 0 0;font-size:15px}
-.field{display:block;font-size:13.5px;color:var(--muted);margin-top:10px}
+button.act:active{transform:scale(.985)}
+button.reco{width:100%;min-height:44px;margin-top:8px;padding:6px 10px;
+  font-size:14.5px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  background:transparent;color:var(--ink);border:1.5px dashed #b8860b;border-radius:12px;cursor:pointer}
+button.reco:disabled{border-color:var(--line);color:var(--muted);cursor:default}
+.msg{margin:7px 0 0;min-height:18px;font-size:12.5px;color:var(--muted);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+/* ===== 抽屜浮層（選家鄉／說明） ===== */
+.scrim{position:absolute;inset:0;z-index:30;background:rgba(29,39,51,.45)}
+.scrim[hidden]{display:none}
+.drawer{position:absolute;z-index:31;left:0;right:0;bottom:0;max-height:82dvh;overflow-y:auto;
+  background:var(--paper);border-top:1px solid var(--line);border-radius:16px 16px 0 0;
+  padding:16px 16px calc(20px + env(safe-area-inset-bottom, 0px))}
+.drawer[hidden]{display:none}
+.drawer-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.drawer h2{font-size:19px;margin:0}
+.drawer h2:not(:first-child){margin-top:24px}
+.closebtn{min-width:44px;min-height:44px;font-size:17px;background:var(--card);color:var(--ink);
+  border:1px solid var(--line);border-radius:10px;cursor:pointer}
+.notice{color:var(--accent);font-size:14.5px;font-weight:700;margin:12px 0 0}
+.field{display:block;font-size:13.5px;color:var(--muted);margin-top:12px}
 .field input,.field select{display:block;width:100%;min-height:48px;margin-top:5px;
   padding:10px 12px;font-size:16px;color:var(--ink);background:var(--card);
   border:1px solid var(--line);border-radius:10px}
@@ -62,92 +141,60 @@ button.share{background:transparent;color:var(--ink);border:1px solid var(--ink)
 button.cand{display:block;width:100%;min-height:48px;margin-top:8px;padding:10px 12px;
   font-size:16px;text-align:left;background:var(--card);color:var(--ink);
   border:1px solid var(--line);border-radius:10px;cursor:pointer}
-.rank{list-style:none;margin:0;padding:0}
+button.start,button.share{width:100%;min-height:52px;margin-top:14px;
+  font-size:17px;font-weight:700;border-radius:12px;cursor:pointer}
+button.start{background:var(--ink);color:#fff;border:1px solid var(--ink)}
+button.share{background:transparent;color:var(--ink);border:1px solid var(--ink)}
+.clicks-line{color:var(--muted);font-size:13.5px;margin:12px 0 0}
+.rank{list-style:none;margin:10px 0 0;padding:0}
 .rank li{display:flex;align-items:center;gap:10px;padding:7px 2px;
   border-bottom:1px solid var(--line);font-size:15.5px}
 .rank .dot{width:14px;height:14px;border-radius:4px;flex:none}
 .rank .n{flex:1}
 .rank .v{font-weight:800;font-variant-numeric:tabular-nums}
 .rank li.me{background:#f3e3d3;font-weight:700}
-.rules{margin:0;padding-left:20px;font-size:15px}
-.rules li{margin:6px 0}
-.src{color:var(--muted);font-size:13px;margin-top:22px}
-@media (max-width:899px){
-  .head{padding:14px 16px 2px}
-  h1{font-size:24px}
-  .sub{font-size:14px}
-  .season strong{font-size:26px}
-  .notice{font-size:13.5px}
-  .layout{padding-top:10px;gap:14px}
-  #map{height:44dvh;min-height:320px}
-  .stats{gap:6px}
-  .stats span{font-size:12px}
-  .stats strong{font-size:24px}
-  .selected{margin-top:12px}
-  .sel-name{font-size:22px}
-  button.act{margin-top:10px}
-}
+.rules{margin:12px 0 0;padding-left:20px;font-size:15px}
+.rules li{margin:7px 0}
+.src{color:var(--muted);font-size:13px;margin-top:20px}
+
+/* ===== 桌機：地圖滿版，操作區置中、抽屜靠右 ===== */
 @media (min-width:900px){
-  .head{padding:30px 32px 8px}
-  h1{font-size:40px}
-  .notice{padding:0 32px}
-  .layout{grid-template-columns:minmax(0,1fr) 380px;padding:18px 32px 48px;align-items:start}
-  #map{height:calc(100vh - 190px);min-height:560px}
-  .panel{position:sticky;top:16px}
+  :root{--topbar-h:58px}
+  .topbar{padding-left:18px;padding-right:18px;gap:18px}
+  .brand h1{font-size:19px}
+  .proto{font-size:11px}
+  .topstats{gap:22px}
+  .ts strong{font-size:25px}
+  .topclock strong{font-size:23px}
+  .feed{left:18px;right:auto;max-width:560px}
+  .feed li{font-size:14px}
+  .dock{left:50%;right:auto;transform:translateX(-50%);width:min(620px,calc(100% - 36px));
+    bottom:calc(18px + env(safe-area-inset-bottom, 0px));padding:12px 16px 14px}
+  .alarm{left:50%;right:auto;transform:translateX(-50%);width:min(620px,calc(100% - 36px));
+    bottom:calc(214px + env(safe-area-inset-bottom, 0px))}
+  .maptools{right:18px}
+  .drawer{left:auto;right:0;top:0;bottom:0;width:400px;max-height:none;
+    border-top:none;border-left:1px solid var(--line);border-radius:0;
+    padding:22px 22px 28px}
 }
 
-/* ===== 即時戰況 HUD：紙面軍事地圖方向（學 territorial.io 色塊擴散、
-   Plague Inc. 新聞播報條、Risk 粗邊界+數字辨識；淺底紙面、墨色 HUD） ===== */
-#map{background:
-  repeating-linear-gradient(0deg,rgba(29,39,51,.05) 0 1px,transparent 1px 44px),
-  repeating-linear-gradient(90deg,rgba(29,39,51,.05) 0 1px,transparent 1px 44px),
-  var(--sea)}
-.town{stroke:rgba(29,39,51,.45);stroke-width:.8;transition:fill .45s}
-.town.atk{stroke:var(--accent);stroke-width:2.6}
-.town.reco{stroke:#b8860b;stroke-width:3.6;animation:pulse .7s ease-in-out infinite}
-.town.threat{stroke:#e02020;stroke-width:3.4;animation:pulse .45s ease-in-out infinite}
-.town.hitflash{stroke:#fff;stroke-width:4}
-.feed{position:absolute;top:10px;left:10px;max-width:min(78%,340px);pointer-events:none;
-  background:rgba(29,39,51,.88);color:#f6f1e7;border-radius:10px;padding:8px 11px}
-.feed ul{list-style:none;margin:0;padding:0;font-size:13px;line-height:1.45}
-.feed li{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;opacity:.55}
-.feed li:first-child{opacity:1;font-weight:700}
-.feed li.bad{color:#ffb3a3}
-.feed li.good{color:#b7e4c7}
-.feed .t{font-variant-numeric:tabular-nums;opacity:.7;margin-right:6px;font-size:12px}
-.event-chip{position:absolute;top:10px;right:10px;pointer-events:none;
-  background:var(--card);color:var(--ink);border:1.5px solid var(--ink);border-radius:10px;
-  padding:7px 10px;font-size:13px;font-weight:800;font-variant-numeric:tabular-nums}
-.event-chip.frenzy{background:var(--accent);border-color:var(--accent);color:#fff;
-  animation:pulse .6s ease-in-out infinite}
-.alarm{position:absolute;left:10px;right:10px;bottom:100px;display:flex;gap:10px;align-items:center;
-  background:#a31616;color:#fff;border-radius:10px;padding:9px 12px;font-weight:800;font-size:15px}
-.alarm span{flex:1}
-.alarm button{min-height:44px;padding:6px 16px;font-size:15px;font-weight:800;cursor:pointer;
-  background:#fff;color:#a31616;border:none;border-radius:9px}
-button.reco{width:100%;min-height:48px;margin-top:10px;font-size:15.5px;font-weight:700;
-  background:transparent;color:var(--ink);border:1.5px dashed #b8860b;border-radius:12px;cursor:pointer}
-.stats strong.pop{animation:pop .35s ease}
-@keyframes pop{40%{transform:scale(1.28);color:var(--accent)}}
-.hpbar i{transition:width .12s linear}
-button.act:active{transform:scale(.985)}
-/* 攻擊特效層 */
-.fx-proj{pointer-events:none}
-.fx-trail{pointer-events:none;stroke-linecap:round}
-.fx-ring{pointer-events:none;fill:none;transform-box:fill-box;transform-origin:center}
-.fx-dmg{pointer-events:none;font-weight:900;text-anchor:middle;
-  paint-order:stroke;stroke:#fffdf7;stroke-width:4}
-.fx-flag{pointer-events:none;font-weight:900;text-anchor:middle;
-  paint-order:stroke;stroke:#fffdf7;stroke-width:4}
-@media (prefers-reduced-motion:reduce){
-  .town.reco,.town.threat,.event-chip.frenzy{animation:none}
-  .town{transition:none}
-  .stats strong.pop{animation:none}
+/* 窄手機：頂條再擠一點，數字不掉 */
+@media (max-width:400px){
+  .topbar{gap:7px;padding-left:8px;padding-right:8px}
+  .brand h1{font-size:14.5px}
+  .proto{font-size:9px}
+  .topstats{gap:7px}
+  .ts{gap:2px}
+  .ts i{font-size:10px}
+  .ts strong{font-size:18px}
+  .topclock strong{font-size:17px}
+  .topbtn{padding:6px 9px;font-size:13.5px}
+  .sel-name{font-size:18px}
 }
-@media (max-width:899px){
-  .feed{max-width:72%;padding:6px 9px}
-  .feed ul{font-size:12.5px}
-  .feed li:nth-child(n+4){display:none}
-  .event-chip{font-size:12.5px;padding:6px 8px}
-  .alarm{bottom:96px;font-size:14px}
+
+@media (prefers-reduced-motion:reduce){
+  .town.atk,.town.reco,.town.threat,.event-chip.frenzy{animation:none}
+  .town{transition:none}
+  .ts strong.pop{animation:none}
+  button.act:active{transform:none}
 }

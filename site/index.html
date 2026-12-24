@@ -8,57 +8,66 @@
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-<header class="head">
-  <div>
-    <h1>台灣鄉鎮領土戰</h1>
-    <p class="sub">每晚八點開戰，守家鄉、搶地盤。不用註冊，點開就能玩。</p>
+<!-- 地圖即遊戲：地圖佔滿整個畫面，所有文字都是浮在地圖上的 HUD -->
+<main class="stage">
+  <svg id="map" role="application" aria-label="台灣368鄉鎮市區地圖，可縮放平移，點敵區直接攻擊，點自己鄉鎮補強"></svg>
+
+  <!-- 頂部細條：一行講完遊戲名、單人原型、領地、倒數 -->
+  <header class="topbar">
+    <div class="brand">
+      <h1>鄉鎮領土戰</h1>
+      <span class="proto">單人原型・電腦軍團代打</span>
+    </div>
+    <div class="topstats" aria-label="戰況數字">
+      <span class="ts"><i>領地</i><strong id="land">–</strong></span>
+      <span class="ts"><i>攻下</i><strong id="caps">0</strong></span>
+      <span class="ts"><i>被攻陷</i><strong id="loss">0</strong></span>
+    </div>
+    <div class="topclock">
+      <strong id="clock">10:00</strong>
+      <span class="event-chip" id="eventChip">狂熱 60s</span>
+    </div>
+    <button type="button" id="menuBtn" class="topbtn" aria-haspopup="true">選家鄉</button>
+  </header>
+
+  <!-- 戰況播報：只顯示最新一則 -->
+  <div class="feed" aria-live="polite" aria-label="即時戰況播報"><ul id="feedList"></ul></div>
+
+  <!-- 警報細條 -->
+  <div class="alarm" id="alarm" hidden>
+    <span id="alarmText">家鄉告急！</span>
+    <button type="button" id="defendBtn">去防守</button>
   </div>
-  <div class="season">
-    <span class="season-label">示範賽季倒數</span>
-    <strong id="clock">10:00</strong>
+
+  <!-- 地圖工具：縮在右側角落 -->
+  <div class="maptools">
+    <button type="button" id="zin" aria-label="放大地圖">＋</button>
+    <button type="button" id="zout" aria-label="縮小地圖">－</button>
+    <button type="button" id="zfit">全台</button>
+    <button type="button" id="zhome">家鄉</button>
+    <button type="button" id="soundBtn" aria-pressed="false">音效關</button>
+    <button type="button" id="infoBtn" aria-label="怎麼玩與說明" aria-haspopup="true">？</button>
   </div>
-</header>
 
-<p class="notice">這是單人原型：地圖和規則是真的，敵人先由電腦軍團代打。真多人連線版還沒接。</p>
-
-<main class="layout">
-  <section class="mapwrap" aria-label="台灣地圖">
-    <svg id="map" role="application" aria-label="台灣368鄉鎮市區地圖，可縮放平移，點敵區直接攻擊，點自己鄉鎮補強"></svg>
-    <div class="feed" aria-live="polite" aria-label="即時戰況播報"><ul id="feedList"></ul></div>
-    <div class="event-chip" id="eventChip">狂熱加倍倒數 60 秒</div>
-    <div class="alarm" id="alarm" hidden>
-      <span id="alarmText">家鄉告急！</span>
-      <button type="button" id="defendBtn">去防守</button>
-    </div>
-    <div class="maptools">
-      <button type="button" id="zin" aria-label="放大地圖">＋</button>
-      <button type="button" id="zout" aria-label="縮小地圖">－</button>
-      <button type="button" id="zfit">全台</button>
-      <button type="button" id="zhome">家鄉</button>
-      <button type="button" id="soundBtn" aria-pressed="false">音效關</button>
-    </div>
-    <p class="maphint">點閃爍邊框的敵區直接攻擊，點自己鄉鎮補強；按住攻擊鈕可連打。手指拖曳移動、雙指縮放。</p>
-  </section>
-
-  <aside class="panel">
-    <div class="stats">
-      <div><span>我方領地</span><strong id="land">–</strong></div>
-      <div><span>攻下</span><strong id="caps">0</strong></div>
-      <div><span>被攻陷</span><strong id="loss">0</strong></div>
-      <div><span>點擊</span><strong id="clicks">0</strong></div>
-    </div>
-
-    <div class="selected">
-      <p class="sel-label">目前選的鄉鎮</p>
+  <!-- 底部操作區：目標＋血條＋攻擊鈕，拇指區 -->
+  <section class="dock" aria-label="目前目標與攻擊">
+    <div class="dock-head">
       <p class="sel-name" id="selName">還沒選</p>
-      <p class="sel-info" id="selInfo">在地圖上點一個鄉鎮，或先選你的家鄉。</p>
-      <div class="hpbar" aria-hidden="true"><i id="hpFill"></i></div>
+      <p class="sel-info" id="selInfo">點地圖上的鄉鎮</p>
     </div>
+    <div class="hpbar" aria-hidden="true"><i id="hpFill"></i></div>
     <button type="button" id="act" class="act" disabled>先選鄉鎮</button>
     <button type="button" id="reco" class="reco">打推薦目標（最弱接壤敵區）</button>
-    <p class="msg" id="msg" role="status">選好家鄉，按「開始新的一季」就開打。</p>
+    <p class="msg" id="msg" role="status"></p>
+  </section>
 
-    <h2>選你的家鄉</h2>
+  <!-- 選家鄉抽屜：搜尋、排行、求援都收在這裡，不常駐佔版面 -->
+  <div class="scrim" id="scrim" hidden></div>
+  <aside class="drawer" id="drawer" hidden aria-label="選家鄉與排行">
+    <div class="drawer-head">
+      <h2>選你的家鄉</h2>
+      <button type="button" class="closebtn" data-close aria-label="關閉">✕</button>
+    </div>
     <label class="field">搜尋鄉鎮
       <input id="search" list="townlist" placeholder="例如：鳳山、淡水、埔里" autocomplete="off">
       <datalist id="townlist"></datalist>
@@ -74,16 +83,24 @@
     </div>
     <button type="button" id="start" class="start">開始新的一季</button>
     <button type="button" id="share" class="share">複製求援文</button>
-
+    <p class="clicks-line">本季點擊 <strong id="clicks">0</strong> 下（每秒最多算 8 下）</p>
     <h2>縣市戰況排行</h2>
     <ol class="rank" id="rank"></ol>
+  </aside>
 
-    <h2>怎麼玩</h2>
+  <!-- 說明浮層：怎麼玩＋單人原型標示，預設不佔版面 -->
+  <aside class="drawer" id="info" hidden aria-label="怎麼玩">
+    <div class="drawer-head">
+      <h2>怎麼玩</h2>
+      <button type="button" class="closebtn" data-close aria-label="關閉">✕</button>
+    </div>
+    <p class="notice">這是單人原型：地圖和規則是真的，敵人先由電腦軍團代打。真多人連線版還沒接。</p>
     <ul class="rules">
+      <li>點閃爍邊框的敵區直接攻擊，點自己鄉鎮補強；按住攻擊鈕可連打。</li>
       <li>只能打跟我方領地接壤的敵區，血打到 0 就插旗。</li>
-      <li>點自己的鄉鎮可以補血；守家鄉、搶回故土有 1.5 倍。</li>
-      <li>離島靠渡輪航線接壤，地圖上虛線就是航線。</li>
-      <li>正式版每晚 20:00–22:00 開戰，7 晚一季累積結算；不課金加倍，輸贏靠人多和手速。每秒最多算 8 下，連點程式會被擋。</li>
+      <li>守家鄉、搶回故土有 1.5 倍。離島靠渡輪航線接壤，地圖上虛線就是航線。</li>
+      <li>手指拖曳移動地圖、雙指縮放；「全台」看金門馬祖，「家鄉」跳回家鄉。</li>
+      <li>正式版每晚 20:00–22:00 開戰，7 晚一季累積結算；不課金加倍，輸贏靠人多和手速。</li>
     </ul>
     <p class="src">地圖界線：內政部鄉鎮市區界線（政府資料開放平臺），經 taiwan-atlas（MIT）轉檔。縣市對戰純屬好玩，不代表地區優劣或政治立場。</p>
   </aside>

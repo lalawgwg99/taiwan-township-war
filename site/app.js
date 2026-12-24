@@ -533,7 +533,7 @@ function start() {
   $("feedList").innerHTML = "";
   fxLayer.innerHTML = "";
   renderTowns(null); renderPanel();
-  zoomToTown(homeIdx, 2.4);
+  zoomToTown(homeIdx, innerWidth >= 900 ? 1.55 : 2.4);
   feed(`開戰！你是${COUNTIES[player].name}，守住${TOWNS[homeIdx].name}。`, "good");
   feed("電腦軍團多路進攻中，紅框敵區點下去直接打。");
   say(`開戰！你是${COUNTIES[player].name}，家鄉${TOWNS[homeIdx].name}。點閃爍邊框的敵區直接攻擊，按住攻擊鈕連打。`);
@@ -554,10 +554,10 @@ function tick() {
     beep(990, .18, "triangle");
   }
   if (elapsed < frenzyUntil) {
-    chip.textContent = `狂熱加倍中，剩 ${frenzyUntil - elapsed} 秒`;
+    chip.textContent = `狂熱加倍 ${frenzyUntil - elapsed}s`;
     chip.classList.add("frenzy");
   } else {
-    chip.textContent = `狂熱加倍倒數 ${nextFrenzyAt - elapsed} 秒`;
+    chip.textContent = `狂熱 ${nextFrenzyAt - elapsed}s`;
     chip.classList.remove("frenzy");
   }
   if (timeLeft <= 0) {
@@ -570,12 +570,22 @@ function tick() {
   }
   renderPanel();
 }
-$("start").onclick = start;
+function openSheet(id) {
+  $("drawer").hidden = id !== "drawer";
+  $("info").hidden = id !== "info";
+  $("scrim").hidden = !id;
+}
+$("menuBtn").onclick = () => openSheet("drawer");
+$("infoBtn").onclick = () => openSheet("info");
+$("scrim").onclick = () => openSheet(null);
+document.querySelectorAll("[data-close]").forEach(b => b.onclick = () => openSheet(null));
+$("start").onclick = () => { openSheet(null); start(); };
 
 $("share").onclick = async () => {
   const mine = state ? state.owner.filter(o => o === player).length : 0;
   const home = TOWNS[homeIdx];
   const txt = `${home.county}${home.name}告急！我們${home.county}只剩 ${mine} 個鄉鎮，今晚八點開戰，快來幫忙守家鄉——點開就能玩，不用註冊。`;
+  openSheet(null);
   try {
     await navigator.clipboard.writeText(txt);
     say("求援文已複製，貼到 Threads 或 LINE 就能拉人。正式版會自動附上遊戲連結和戰況圖。");
