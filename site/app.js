@@ -77,18 +77,135 @@ function placeHomeFlag() {
     `M ${t.x} ${t.y} l 0 ${-s} l ${s * .95} ${s * .28} l ${-s * .34} ${s * .24} l ${s * .34} ${s * .24} l ${-s * .95} ${s * .28} Z`);
 }
 
+// ---------- living battlefield: troop pawns + home castle ----------
+// The map is not just coloured cells: soldier pawns march between border
+// towns and trade fire, so the warzone feels inhabited. Pure SVG shapes,
+// capped count, transform-only animation.
+const unitLayer = document.createElementNS(NS, "g");
+unitLayer.setAttribute("class", "unit-layer");
+g.insertBefore(unitLayer, fxLayer);
+function pawnSVG(color, flagColor) {
+  return `<ellipse cx="0" cy="0" rx="3.4" ry="1.1" fill="rgba(0,0,0,.35)"/>
+    <path d="M-2.2 0 L-1.4 -4.6 L1.4 -4.6 L2.2 0 Z" fill="${color}" stroke="rgba(8,16,28,.7)" stroke-width=".5"/>
+    <circle cx="0" cy="-5.8" r="1.55" fill="#f2d5b8" stroke="rgba(8,16,28,.7)" stroke-width=".5"/>
+    <path d="M-1.7 -6.6 Q0 -8.3 1.7 -6.6 L1.7 -6.1 L-1.7 -6.1 Z" fill="${color}"/>
+    <line x1="1.9" y1="0" x2="1.9" y2="-9.4" stroke="#e8e2d2" stroke-width=".55"/>
+    <path d="M1.9 -9.4 L5.6 -8.4 L1.9 -7.3 Z" fill="${flagColor}"/>
+    <line x1="2.6" y1="-3.6" x2="5.2" y2="-4.4" stroke="#2b2b2b" stroke-width=".8" stroke-linecap="round"/>
+    <circle class="muzzle" cx="5.8" cy="-4.6" r="1.15" fill="#ffd76a" opacity="0"/>`;
+}
+const castle = document.createElementNS(NS, "g");
+castle.setAttribute("class", "castle");
+castle.innerHTML = `
+  <ellipse cx="0" cy="1" rx="7" ry="1.8" fill="rgba(0,0,0,.4)"/>
+  <path d="M-6 0 L-6 -7 L-4.4 -7 L-4.4 -5.6 L-2.8 -5.6 L-2.8 -7 L2.8 -7 L2.8 -5.6 L4.4 -5.6 L4.4 -7 L6 -7 L6 0 Z"
+    fill="#3d4c63" stroke="#e0b354" stroke-width=".8"/>
+  <path d="M-1.6 0 L-1.6 -3.4 Q0 -4.8 1.6 -3.4 L1.6 0 Z" fill="#141f30"/>
+  <line x1="0" y1="-7" x2="0" y2="-11.5" stroke="#e8e2d2" stroke-width=".7"/>
+  <path d="M0 -11.5 L4.6 -10.3 L0 -9.1 Z" fill="#e0b354"/>`;
+g.insertBefore(castle, fxLayer);
+function placeCastle() {
+  if (typeof homeIdx !== "number" || homeIdx < 0) return;
+  const t = TOWNS[homeIdx], sc = 1.55 / Math.sqrt(Math.max(view.k, .5));
+  castle.setAttribute("transform", `translate(${t.x} ${t.y + 4}) scale(${sc})`);
+  homeFlag.style.display = "none";
+}
+const units = [];
+function borderPairs() {
+  const pairs = [];
+  TOWNS.forEach((t, i) => t.nb.forEach(j => {
+    if (state.owner[i] !== state.owner[j]) pairs.push([i, j]);
+  }));
+  return pairs;
+}
+function assignUnit(u) {
+  const pairs = borderPairs();
+  if (!pairs.length) { u.el.style.display = "none"; return; }
+  // Mostly fight on the player's front so the warzone the camera watches
+  // is alive; some distant fronts keep the whole island breathing.
+  const mine = pairs.filter(([a, b]) => state.owner[a] === player || state.owner[b] === player);
+  const pool = mine.length && Math.random() < .78 ? mine : pairs;
+  const [a, b] = pool[Math.floor(Math.random() * pool.length)];
+  u.from = a; u.to = b; u.t = Math.random() * .5;
+  u.speed = .16 + Math.random() * .14; // fraction of route per second
+  u.phase = Math.random() * 6.28;
+  const mineSide = state.owner[a] === player;
+  u.el.innerHTML = pawnSVG(mineSide ? "#2f7fd0" : "#8a4a3a",
+                           mineSide ? "#4da3ff" : "#ff5a3c");
+  u.el.style.display = "";
+}
+function ensureUnits() {
+  if (!state) return;
+  while (units.length < 24) {
+    const el = document.createElementNS(NS, "g");
+    el.setAttribute("class", "unit");
+    unitLayer.appendChild(el);
+    const u = { el, from: 0, to: 0, t: 0, speed: .2, phase: 0 };
+    units.push(u);
+    assignUnit(u);
+  }
+  units.forEach(u => { if (state.owner[u.from] === state.owner[u.to]) assignUnit(u); });
+}
+let lastUnitFrame = 0;
+function unitLoop(ts) {
+  requestAnimationFrame(unitLoop);
+  if (!state || !units.length) return;
+  const dt = Math.min(.05, (ts - lastUnitFrame) / 1000 || .016);
+  lastUnitFrame = ts;
+  const sc = 1.75 / Math.sqrt(Math.max(view.k, .5));
+  units.forEach(u => {
+    if (!reducedMotion) u.t += u.speed * dt;
+    if (u.t >= 1) { assignUnit(u); return; }
+    const a = TOWNS[u.from], b = TOWNS[u.to];
+    // March most of the way, then hold and trade fire at the border.
+    const prog = Math.min(u.t / .72, 1) * .82;
+    const x = a.x + (b.x - a.x) * prog;
+    const bob = reducedMotion ? 0 : Math.abs(Math.sin(ts / 130 + u.phase)) * .7;
+    const y = a.y + (b.y - a.y) * prog - bob;
+    const flip = b.x < a.x ? -1 : 1;
+    u.el.setAttribute("transform", `translate(${x} ${y}) scale(${sc * flip} ${sc})`);
+    const mz = u.el.querySelector(".muzzle");
+    if (mz) mz.setAttribute("opacity",
+      !reducedMotion && u.t > .72 && Math.random() < .3 ? .95 : 0);
+  });
+}
+requestAnimationFrame(unitLoop);
+// Capture charge: a squad rushes from the attacking town into the captured one.
+function chargeFx(fromIdx, toIdx) {
+  if (reducedMotion || fromIdx === null || fromIdx === toIdx) return;
+  const a = TOWNS[fromIdx], b = TOWNS[toIdx];
+  const sc = 1.75 / Math.sqrt(Math.max(view.k, .5));
+  for (let n = 0; n < 6; n++) {
+    const el = document.createElementNS(NS, "g");
+    el.setAttribute("class", "unit");
+    el.innerHTML = pawnSVG("#2f7fd0", "#4da3ff");
+    unitLayer.appendChild(el);
+    const off = (n - 2.5) * 3.2, flip = b.x < a.x ? -1 : 1;
+    const anim = el.animate([
+      { transform: `translate(${a.x + off * .4}px,${a.y + Math.abs(off) * .5}px) scale(${sc * flip},${sc})` },
+      { transform: `translate(${b.x + off}px,${b.y + Math.abs(off) * .6}px) scale(${sc * flip},${sc})` },
+    ], { duration: 620, delay: n * 55, easing: "ease-out", fill: "backwards" });
+    anim.onfinish = () => el.remove();
+  }
+}
+function hurtFlash() {
+  const el = $("hurt");
+  el.classList.remove("on"); void el.offsetWidth; el.classList.add("on");
+}
+
 // ---------- view (pan / zoom) ----------
 let view = { x: 0, y: 0, k: 1 };
 function applyView() {
   g.setAttribute("transform", `translate(${view.x} ${view.y}) scale(${view.k})`);
-  const fs = Math.max(7, 17 / Math.sqrt(Math.max(view.k, 0.35)));
+  const fs = Math.max(6, 15 / Math.sqrt(Math.max(view.k, 0.35)));
   document.querySelectorAll(".county-label").forEach(el => el.style.fontSize = fs + "px");
-  selLabel.style.fontSize = Math.max(8, 19 / Math.sqrt(Math.max(view.k, 0.35))) + "px";
-  questArrow.style.fontSize = Math.max(8, 13 / Math.sqrt(Math.max(view.k, 0.35))) + "px";
-  svg.classList.toggle("zoomed", view.k > 3.4);
+  selLabel.style.fontSize = Math.max(5, 10.5 / Math.sqrt(Math.max(view.k, 0.35))) + "px";
+  questArrow.style.fontSize = Math.max(6, 10 / Math.sqrt(Math.max(view.k, 0.35))) + "px";
+  if (typeof drawMinimap === "function") drawMinimap();
+  svg.classList.toggle("zoomed", view.k > 2.1);
   svg.style.setProperty("--town-label-fs",
-    Math.max(6, 10 / Math.sqrt(Math.max(view.k, 0.35))) + "px");
-  if (typeof homeIdx === "number" && homeIdx >= 0) placeHomeFlag();
+    Math.max(4.5, 7.2 / Math.sqrt(Math.max(view.k, 0.35))) + "px");
+  if (typeof homeIdx === "number" && homeIdx >= 0) { placeHomeFlag(); placeCastle(); }
 }
 function fitBox(minx, miny, maxx, maxy) {
   const r = svg.getBoundingClientRect();
@@ -119,21 +236,42 @@ function zoomToTown(i, k) {
   view.k = k || Math.max(view.k, 2.6);
   // Centre in the visible map area: below topbar/goalbar/feed, above the dock,
   // so the target is never hidden under the bottom controls.
-  let top = r.top;
-  [".topbar", ".goalbar", ".feed li"].forEach(sel => {
-    const el = document.querySelector(sel);
-    if (el) top = Math.max(top, el.getBoundingClientRect().bottom + 6);
-  });
-  const dock = document.querySelector(".dock");
-  const bottom = dock ? dock.getBoundingClientRect().top - 6 : r.bottom;
-  view.x = r.width / 2 - TOWNS[i].x * view.k;
+  let top = r.top + 70;
+  const qw = document.querySelector(".quest-wrap");
+  if (qw) top = Math.max(top, qw.getBoundingClientRect().bottom + 6);
+  const bottom = r.bottom - 150; // avatar / target / skill clusters
+  view.x = r.width * (innerWidth >= 900 ? .5 : .44) - TOWNS[i].x * view.k;
   view.y = (top + bottom) / 2 - r.top - TOWNS[i].y * view.k;
   applyView();
 }
-$("zin").onclick = () => { const r = svg.getBoundingClientRect(); zoomAt(r.width / 2, r.height / 2, 1.45); };
-$("zout").onclick = () => { const r = svg.getBoundingClientRect(); zoomAt(r.width / 2, r.height / 2, 1 / 1.45); };
-$("zfit").onclick = fit;
-$("zhome").onclick = () => zoomToTown(homeIdx, 3.2);
+// Minimap: whole-island situation at a glance; tap to see all of Taiwan,
+// tap again to dive back into the home warzone.
+let minimapGlobal = false, lastMinimapAt = 0;
+function drawMinimap() {
+  const cv = $("minimap");
+  if (!cv || !state) return;
+  const now = performance.now();
+  if (now - lastMinimapAt < 400) return;
+  lastMinimapAt = now;
+  const ctx = cv.getContext("2d"), W = cv.width, H = cv.height;
+  ctx.clearRect(0, 0, W, H);
+  TOWNS.forEach((t, i) => {
+    ctx.fillStyle = state.owner[i] === player ? "#4da3ff"
+      : mixColor(COUNTIES[state.owner[i]].color, "#5d6a72", .45);
+    ctx.fillRect(t.x / MAP_VIEW.w * W - 3.5, t.y / MAP_VIEW.h * H - 3.5, 7, 7);
+  });
+  const r = svg.getBoundingClientRect();
+  const vx = (-view.x / view.k) / MAP_VIEW.w * W, vy = (-view.y / view.k) / MAP_VIEW.h * H;
+  const vw = (r.width / view.k) / MAP_VIEW.w * W, vh = (r.height / view.k) / MAP_VIEW.h * H;
+  ctx.strokeStyle = "#e0b354"; ctx.lineWidth = 2.5;
+  ctx.strokeRect(vx, vy, vw, vh);
+}
+$("minimap").onclick = () => {
+  minimapGlobal = !minimapGlobal;
+  if (minimapGlobal) { fitMain(); $("minimapLabel").textContent = "點小地圖回戰區"; }
+  else { zoomToTown(homeIdx, warzoneK()); $("minimapLabel").textContent = "全台戰況"; }
+};
+function warzoneK() { return innerWidth >= 900 ? 2.9 : 3.4; }
 
 const pointers = new Map();
 let dragMoved = 0, lastPinch = 0, lastMid = null, downTown = null, downXY = null;
@@ -394,7 +532,7 @@ function recommended() {
   // may be weakest on paper but a new player will never find it.
   const home = TOWNS[homeIdx];
   const score = i => state.hp[i] +
-    Math.hypot(TOWNS[i].x - home.x, TOWNS[i].y - home.y) * 0.45;
+    Math.hypot(TOWNS[i].x - home.x, TOWNS[i].y - home.y) * 1.25;
   return atk.reduce((best, i) => score(i) < score(best) ? i : best, atk[0]);
 }
 function mixColor(hex, target, amt) {
@@ -404,10 +542,13 @@ function mixColor(hex, target, amt) {
     .toString(16).padStart(2, "0")).join("");
 }
 function townFill(i, atk) {
+  // Dusk war-table palette: player territory glows navy-blue by HP,
+  // attackable front towns burn red-orange, the rest of the island
+  // falls back to muted warm slate so the front reads at a glance.
   if (state.owner[i] === player)
-    return mixColor("#8fb4d8", "#1e4f8a", Math.max(0, Math.min(1, state.hp[i] / 100)));
+    return mixColor("#7fb2e0", "#1d5fa8", Math.max(0, Math.min(1, state.hp[i] / 100)));
   const base = COUNTIES[state.owner[i]].color;
-  return atk.has(i) ? mixColor(base, "#b82920", .38) : mixColor(base, "#9a958a", .55);
+  return atk.has(i) ? mixColor(base, "#c22e22", .36) : mixColor(base, "#5d6a72", .62);
 }
 function renderTowns(changed) {
   const atk = new Set(GameCore.attackable(state, TOWNS, player));
@@ -434,12 +575,13 @@ function renderTowns(changed) {
     paths[i].classList.toggle("home", i === homeIdx);
   });
   hatchLayer.innerHTML = [...atk].map(i => `<path d="${TOWNS[i].d}" fill="url(#hatch)"/>`).join("");
+  if (units.length) ensureUnits();
   placeHomeFlag();
   const reco = $("reco");
   if (recoIdx >= 0 && !over) {
     reco.disabled = false;
-    reco.textContent = `鎖定最近前線：${TOWNS[recoIdx].county}${TOWNS[recoIdx].name}（血量 ${state.hp[recoIdx]}）`;
-  } else { reco.disabled = true; reco.textContent = "目前沒有可打的接壤敵區"; }
+    reco.textContent = `鎖定前線：${TOWNS[recoIdx].name}`;
+  } else { reco.disabled = true; reco.textContent = "無可打敵區"; }
 }
 function renderPanel() {
   const mine = state.owner.filter(o => o === player).length;
@@ -455,6 +597,9 @@ function renderPanel() {
   $("coins").textContent = char.coins;
   updateGoalbar();
   $("clicks").textContent = state.clicks;
+  $("homeHpFill").style.width =
+    (state.owner[homeIdx] === player ? state.hp[homeIdx] : 0) + "%";
+  drawMinimap();
   const mm = String(Math.floor(timeLeft / 60)).padStart(2, "0");
   const ss = String(timeLeft % 60).padStart(2, "0");
   $("clock").textContent = over ? "結算" : `${mm}:${ss}`;
@@ -479,12 +624,13 @@ function renderPanel() {
     selLabel.setAttribute("x", t.x); selLabel.setAttribute("y", t.y - 8);
     selLabel.textContent = t.name;
     const act = $("act");
-    if (over) { act.disabled = true; act.textContent = "這一局結束，重新開始再戰"; }
-    else if (own === player) { act.disabled = false; act.textContent = `幫${t.name}補血（按住連打）`; }
+    if (over) { act.disabled = true; act.textContent = "結算"; }
+    else if (own === player) { act.disabled = false; act.textContent = "補血"; }
     else if (GameCore.isAttackable(state, TOWNS, player, selected)) {
       act.disabled = false;
-      act.textContent = `攻擊${t.name}（按住連打）` + (combo >= 5 ? ` 連擊 x${combo}` : "");
-    } else { act.disabled = true; act.textContent = "沒接壤，打不到"; }
+      act.textContent = combo >= 5 ? `攻擊 x${combo}` : "攻擊";
+    } else { act.disabled = true; act.textContent = "打不到"; }
+    act.title = `目標 ${t.county}${t.name}，按住連打`;
   }
   updateAlarm();
 }
@@ -493,7 +639,7 @@ function updateAlarm() {
   if (over) { alarm.hidden = true; return; }
   const homeHp = state.hp[homeIdx], homeOwned = state.owner[homeIdx] === player;
   const weakest = TOWNS.map((t, i) => i)
-    .filter(i => state.owner[i] === player && state.hp[i] < 40 &&
+    .filter(i => state.owner[i] === player && state.hp[i] < 20 &&
       TOWNS[i].nb.some(j => state.owner[j] !== player))
     .sort((a, b) => state.hp[a] - state.hp[b])[0];
   if (!homeOwned) {
@@ -508,11 +654,7 @@ function updateAlarm() {
       `${COUNTIES[atkF].name}正在打${TOWNS[weakest].name}，血量只剩 ${state.hp[weakest]}！`;
     alarm.hidden = false;
   } else alarm.hidden = true;
-  if (!alarm.hidden) {
-    // Pin flush above the dock whatever its real height is on this device.
-    const dock = document.querySelector(".dock");
-    alarm.style.bottom = (innerHeight - dock.getBoundingClientRect().top + 8) + "px";
-  }
+  // Alarm sits under the clock (CSS), no JS pinning needed.
 }
 $("defendBtn").onclick = () => {
   let target = homeIdx;
@@ -566,6 +708,7 @@ function playerHit() {
     buzz(70);
     feed(`你攻下${TOWNS[selected].county}${TOWNS[selected].name}！`, "good", "陣營");
     say(`攻下${TOWNS[selected].county}${TOWNS[selected].name}了！新接壤的敵區已經亮起來，下一個目標也換了。`);
+    chargeFx(from, selected);
     onPlayerCapture(selected);
     renderTowns(new Set([selected]));
   }
@@ -621,7 +764,7 @@ function botVolley() {
     if (ev.type === "capture") {
       changed.add(dst);
       if (ev.from === player) {
-        buzz([40, 40, 40]);
+        buzz([40, 40, 40]); hurtFlash();
         if (dst === homeIdx) splash("家鄉被攻陷了！", "bad");
         beep(196, .22, "sawtooth");
         feed(`我方${TOWNS[dst].name}被${COUNTIES[ev.to].name}攻陷！`, "bad");
@@ -670,7 +813,8 @@ function start() {
   $("feedList").innerHTML = "";
   fxLayer.innerHTML = "";
   renderTowns(null); renderPanel();
-  zoomToTown(homeIdx, innerWidth >= 900 ? 1.55 : 2.4);
+  ensureUnits(); placeCastle();
+  zoomToTown(homeIdx, warzoneK());
   feed(`開戰！你是${COUNTIES[player].name}，守住${TOWNS[homeIdx].name}。`, "good", "系統");
   feed("紅框閃爍的是敵區，點下去直接打。", null, "系統");
   say(`開戰！你是${COUNTIES[player].name}，家鄉${TOWNS[homeIdx].name}。點閃紅框的敵區直接攻擊，按住攻擊鈕連打。`);
@@ -761,7 +905,7 @@ window.addEventListener("resize", () => {
     applyView();
   }
   lastMapSize = { w: r.width, h: r.height };
-  if (state) updateAlarm();
+  if (state) { updateAlarm(); lastMinimapAt = 0; drawMinimap(); }
 });
 // ---------- MMO RPG layer ----------
 // Character, levels, skills, quests, loot, boss events. Still a single-player
@@ -956,7 +1100,16 @@ const SKILLS = [
       if (target < 0) { say("炮擊要先選一個打得到的敵區，或先接任務目標。"); return false; }
       select(target);
       const ev = GameCore.applyHit(state, TOWNS, player, target, 45 + char.lv * 5, homeIdx);
-      attackFx(homeIdx, target, COUNTIES[player].color, `-${45 + char.lv * 5}`, ev.type === "capture");
+      // Barrage: shells rain in from every nearby friendly town.
+      const guns = TOWNS.map((t, i) => i)
+        .filter(i => state.owner[i] === player)
+        .sort((a, b) => Math.hypot(TOWNS[a].x - TOWNS[target].x, TOWNS[a].y - TOWNS[target].y) -
+                        Math.hypot(TOWNS[b].x - TOWNS[target].x, TOWNS[b].y - TOWNS[target].y))
+        .slice(0, 7);
+      guns.forEach((src, n) => setTimeout(() =>
+        attackFx(src, target, "#ffb35c", n === 0 ? `-${45 + char.lv * 5}` : null,
+                 ev.type === "capture" && n === guns.length - 1), n * 110));
+      if (ev.type === "capture") chargeFx(homeIdx, target);
       splash(`炮擊${TOWNS[target].name}！`);
       beep(140, .3, "sawtooth"); buzz(90);
       if (ev.type === "capture") { state.captures++; onPlayerCapture(target); }
@@ -969,7 +1122,7 @@ const SKILLS = [
       TOWNS.forEach((t, i) => {
         if (state.owner[i] === player && state.hp[i] < 100) {
           state.hp[i] = Math.min(100, state.hp[i] + 18);
-          if (n < 8) impactFx(i, "#2f855a", "+18", false);
+          if (n < 10) impactFx(i, "#3ddc84", "+18", false);
           n++;
         }
       });
@@ -982,7 +1135,21 @@ const SKILLS = [
   { id: "shield", name: "護盾", sub: "家鄉免疫", unlock: 3, cd: 45, readyAt: 0,
     cast() {
       shieldUntil = elapsed + 15;
-      impactFx(homeIdx, "#2b6cb0", "護盾", true);
+      impactFx(homeIdx, "#5ec8ff", "護盾", true);
+      if (!reducedMotion) {
+        const t = TOWNS[homeIdx];
+        const dome = document.createElementNS(NS, "ellipse");
+        dome.setAttribute("cx", t.x); dome.setAttribute("cy", t.y);
+        dome.setAttribute("rx", 26); dome.setAttribute("ry", 17);
+        dome.setAttribute("class", "fx-ring");
+        dome.setAttribute("stroke", "#5ec8ff");
+        dome.setAttribute("stroke-width", 2.4);
+        dome.setAttribute("fill", "rgba(94,200,255,.14)");
+        fxNode(dome);
+        dome.animate([{ opacity: 0 }, { opacity: 1, offset: .15 },
+                      { opacity: .75, offset: .7 }, { opacity: 0 }],
+                     { duration: 3000, easing: "ease-out" }).onfinish = () => dome.remove();
+      }
       splash(`${TOWNS[homeIdx].name}護盾開啟！`);
       feed(`家鄉${TOWNS[homeIdx].name}護盾 15 秒，敵人打不進來。`, "good", "陣營");
       beep(1047, .25, "sine"); buzz(50);
@@ -1098,6 +1265,5 @@ $("guideStart").onclick = () => {
 // Open straight into the war: no dead map waiting for a start button.
 homeIdx = defaultHome; player = TOWNS[homeIdx].c;
 state = GameCore.createState(TOWNS);
-fitMain();
 start();
 { const r = svg.getBoundingClientRect(); lastMapSize = { w: r.width, h: r.height }; }
