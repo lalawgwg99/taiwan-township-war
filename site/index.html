@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>台灣鄉鎮領土戰｜每晚八點，守家鄉</title>
+<meta name="description" content="22縣市、368鄉鎮市區的即時領土戰。選你的家鄉，守住它，攻下接壤的敵區。每晚八點開戰，不用註冊。">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="head">
+  <div>
+    <h1>台灣鄉鎮領土戰</h1>
+    <p class="sub">每晚八點開戰，守家鄉、搶地盤。不用註冊，點開就能玩。</p>
+  </div>
+  <div class="season">
+    <span class="season-label">示範賽季倒數</span>
+    <strong id="clock">10:00</strong>
+  </div>
+</header>
+
+<p class="notice">這是單人原型：地圖和規則是真的，敵人先由電腦軍團代打。真多人連線版還沒接。</p>
+
+<main class="layout">
+  <section class="mapwrap" aria-label="台灣地圖">
+    <svg id="map" role="application" aria-label="台灣368鄉鎮市區地圖，可縮放平移，點選鄉鎮攻擊或補強"></svg>
+    <div class="maptools">
+      <button type="button" id="zin" aria-label="放大地圖">＋</button>
+      <button type="button" id="zout" aria-label="縮小地圖">－</button>
+      <button type="button" id="zfit">全台</button>
+      <button type="button" id="zhome">家鄉</button>
+    </div>
+    <p class="maphint">手指拖曳移動、雙指縮放。閃爍邊框的是可以打的接壤敵區。</p>
+  </section>
+
+  <aside class="panel">
+    <div class="stats">
+      <div><span>我方領地</span><strong id="land">–</strong></div>
+      <div><span>攻下</span><strong id="caps">0</strong></div>
+      <div><span>被攻陷</span><strong id="loss">0</strong></div>
+      <div><span>點擊</span><strong id="clicks">0</strong></div>
+    </div>
+
+    <div class="selected">
+      <p class="sel-label">目前選的鄉鎮</p>
+      <p class="sel-name" id="selName">還沒選</p>
+      <p class="sel-info" id="selInfo">在地圖上點一個鄉鎮，或先選你的家鄉。</p>
+      <div class="hpbar" aria-hidden="true"><i id="hpFill"></i></div>
+    </div>
+    <button type="button" id="act" class="act" disabled>先選鄉鎮</button>
+    <p class="msg" id="msg" role="status">選好家鄉，按「開始新的一季」就開打。</p>
+
+    <h2>選你的家鄉</h2>
+    <label class="field">搜尋鄉鎮
+      <input id="search" list="townlist" placeholder="例如：鳳山、淡水、埔里" autocomplete="off">
+      <datalist id="townlist"></datalist>
+    </label>
+    <div class="row">
+      <label class="field">縣市
+        <select id="countySel"></select>
+      </label>
+      <label class="field">鄉鎮市區
+        <select id="townSel"></select>
+      </label>
+    </div>
+    <button type="button" id="start" class="start">開始新的一季</button>
+    <button type="button" id="share" class="share">複製求援文</button>
+
+    <h2>縣市戰況排行</h2>
+    <ol class="rank" id="rank"></ol>
+
+    <h2>怎麼玩</h2>
+    <ul class="rules">
+      <li>只能打跟我方領地接壤的敵區，血打到 0 就插旗。</li>
+      <li>點自己的鄉鎮可以補血；守家鄉、搶回故土有 1.5 倍。</li>
+      <li>離島靠渡輪航線接壤，地圖上虛線就是航線。</li>
+      <li>正式版每晚 20:00–22:00 開戰，7 晚一季累積結算；不課金加倍，輸贏靠人多和手速。每秒最多算 8 下，連點程式會被擋。</li>
+    </ul>
+    <p class="src">地圖界線：內政部鄉鎮市區界線（政府資料開放平臺），經 taiwan-atlas（MIT）轉檔。縣市對戰純屬好玩，不代表地區優劣或政治立場。</p>
+  </aside>
+</main>
+
+<script src="data.js"></script>
+<script src="game-core.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

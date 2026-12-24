@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+"""Convert taiwan-atlas towns-10t TopoJSON -> compact JS data with SVG paths + adjacency.
+
+Source: https://github.com/dkaoster/taiwan-atlas (MIT), derived from Ministry of the
+Interior 鄉鎮市區界線 (data.gov.tw dataset 7441). License kept in data/.
+Adjacency is computed from shared topology arcs, never hand-written.
+"""
+import json, math, os
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+topo = json.load(open(os.path.join(ROOT, "data/towns-10t.json"), encoding="utf-8"))
+sx, sy = topo["transform"]["scale"]
+tx, ty = topo["transform"]["translate"]
+
+# decode quantized delta arcs to lon/lat polylines
+arcs = []
+for arc in topo["arcs"]:
+    x = y = 0
+    pts = []
+    for dx, dy in arc:
+        x += dx; y += dy
+        pts.append((x * sx + tx, y * sy + ty))
+    arcs.append(pts)
+
+towns_geo = topo["objects"]["towns"]["geometries"]
+counties_geo = topo["objects"]["counties"]["geometries"]
+assert len(towns_geo) == 368, len(towns_geo)
+assert len(counties_geo) == 22, len(counties_geo)
+
+# projection: equirectangular corrected by cos(mean latitude), fit height 1000
+allpts = [p for a in arcs for p in a]
+minlon, maxlon = min(p[0] for p in allpts), max(p[0] for p in allpts)
+minlat, maxlat = min(p[1] for p in allpts), max(p[1] for p in allpts)
+KX = math.cos(math.radians(23.7))
+W = (maxlon - minlon) * KX
+H = (maxlat - minlat)
+SCALE = 1000.0 / H
+VW = round(W * SCALE, 1)
+
+def proj(lon, lat):
+    return ((lon - minlon) * KX * SCALE, (maxlat - lat) * SCALE)
+
+def simplify(pts, tol=1.05):
+    if len(pts) <= 2:
+        return pts
+    (x1, y1), (x2, y2) = pts[0], pts[-1]
+    dx, dy = x2 - x1, y2 - y1
+    norm = math.hypot(dx, dy) or 1e-9
+    dmax, idx = 0, 0
+    for i in range(1, len(pts) - 1):
+        d = abs(dy * pts[i][0] - dx * pts[i][1] + x2 * y1 - y2 * x1) / norm
+        if d > dmax:
+            dmax, idx = d, i
+    if dmax > tol:
+        return simplify(pts[:idx + 1], tol)[:-1] + simplify(pts[idx:], tol)
+    return [pts[0], pts[-1]]
+
+def ring_points(arc_refs):
+    pts = []
+    for ref in arc_refs:
+        seg = arcs[ref] if ref >= 0 else list(reversed(arcs[~ref]))
+        seg = [proj(lon, lat) for lon, lat in seg]
+        if pts and seg and pts[-1] == seg[0]:
+            seg = seg[1:]
+        pts.extend(seg)
+    return pts
+
+def geom_rings(geom):
+    if geom["type"] == "Polygon":
+        return [ring_points(r) for r in geom["arcs"]]
+    if geom["type"] == "MultiPolygon":
+        return [ring_points(r) for poly in geom["arcs"] for r in poly]
+    raise ValueError(geom["type"])
+
+def geom_arc_ids(geom):
+    ids = set()
+    def walk(a):
+        if isinstance(a, int):
+            ids.add(a if a >= 0 else ~a)
+        else:
+            for x in a:
+                walk(x)
+    walk(geom["arcs"])
+    return ids
+
+COLORS = ["#c0504d","#4f81bd","#9bbb59","#8064a2","#4bacc6","#f79646","#2c7a7b","#b7791f",
+          "#6b8e23","#a0522d","#5b7fa6","#c27ba0","#7a9e43","#9467bd","#d62728","#17becf",
+          "#bcbd22","#e377c2","#8c564b","#1f77b4","#ff7f0e","#2ca02c"]
+county_names = [g["properties"]["COUNTYNAME"] for g in counties_geo]
+county_idx = {n: i for i, n in enumerate(county_names)}
+
+towns = []
+arc_owners = {}
+for i, g in enumerate(towns_geo):
+    p = g["properties"]
+    rings = geom_rings(g)
+    path = ""
+    cx = cy = npts = 0
+    for ring in rings:
+        s = simplify(ring)
+        if len(s) < 3:
+            s = ring
+        path += "M" + "L".join(f"{x:.1f} {y:.1f}" for x, y in s) + "Z"
+        for x, y in ring:
+            cx += x; cy += y; npts += 1
+    towns.append({
+        "id": p["TOWNCODE"], "name": p["TOWNNAME"], "county": p["COUNTYNAME"],
+        "c": county_idx[p["COUNTYNAME"]], "d": path,
+        "x": round(cx / npts, 1), "y": round(cy / npts, 1), "nb": [],
+    })
+    for aid in geom_arc_ids(g):
+        arc_owners.setdefault(aid, []).append(i)
+
+# adjacency: towns sharing at least one topology arc share a border
+nb = [set() for _ in towns]
+for owners in arc_owners.values():
+    for a in owners:
+        for b in owners:
+            if a != b:
+                nb[a].add(b)
+# Gameplay ferry routes (documented design, not land borders): island townships
+# with no shared land border would otherwise be unreachable.
+FERRY = [("台東縣","綠島鄉","台東縣","臺東市"),("台東縣","蘭嶼鄉","台東縣","臺東市"),
+ ("屏東縣","琉球鄉","屏東縣","東港鎮"),("澎湖縣","望安鄉","澎湖縣","馬公市"),
+ ("澎湖縣","七美鄉","澎湖縣","馬公市"),("澎湖縣","馬公市","嘉義縣","布袋鎮"),
+ ("金門縣","烈嶼鄉","金門縣","金城鎮"),("金門縣","烏坵鄉","金門縣","金城鎮"),
+ ("金門縣","金城鎮","台南市","安平區"),("連江縣","南竿鄉","連江縣","北竿鄉"),
+ ("連江縣","南竿鄉","連江縣","莒光鄉"),("連江縣","北竿鄉","連江縣","東引鄉"),
+ ("連江縣","南竿鄉","基隆市","仁愛區")]
+by_name = {(t["county"], t["name"]): i for i, t in enumerate(towns)}
+ferry_pairs = []
+for c1, n1, c2, n2 in FERRY:
+    a, b = by_name[(c1, n1)], by_name[(c2, n2)]
+    nb[a].add(b); nb[b].add(a); ferry_pairs.append([a, b])
+for i, s in enumerate(nb):
+    towns[i]["nb"] = sorted(s)
+
+counties = [{"name": n, "color": COLORS[i % len(COLORS)]} for i, n in enumerate(county_names)]
+out = ("// Generated by src/build-data.py from data/towns-10t.json\n"
+       "// Source: dkaoster/taiwan-atlas (MIT), derived from MOI 鄉鎮市區界線 data.gov.tw/7441\n"
+       f"const MAP_VIEW={{w:{VW},h:1000}};\n"
+       f"const COUNTIES={json.dumps(counties, ensure_ascii=False)};\n"
+       f"const TOWNS={json.dumps(towns, ensure_ascii=False)};\n"
+       f"const FERRY={json.dumps(ferry_pairs)};\n")
+with open(os.path.join(ROOT, "data.js"), "w", encoding="utf-8") as f:
+    f.write(out)
+
+feng = [t for t in towns if t["county"] == "高雄市" and t["name"] == "鳳山區"][0]
+print(f"towns={len(towns)} counties={len(counties)} viewBox=0 0 {VW} 1000")
+print("鳳山區鄰居:", "、".join(towns[i]["county"] + towns[i]["name"] for i in feng["nb"]))
+print("無鄰居鄉鎮:", [t["county"] + t["name"] for t in towns if not t["nb"]])
+print("data.js bytes:", os.path.getsize(os.path.join(ROOT, "data.js")))
