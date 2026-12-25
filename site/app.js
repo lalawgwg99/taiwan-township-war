@@ -1071,7 +1071,7 @@ function tick() {
     const myRank = rank.findIndex(r => r.county === player) + 1;
     feed(`結算：冠軍${rank[0].name}，我方第 ${myRank} 名。`, "good", "系統");
     splash(`結算第 ${myRank} 名`);
-    say(`結算：冠軍是${rank[0].name}（${rank[0].towns} 區），我方${COUNTIES[player].name}第 ${myRank} 名。正式版每晚八點開戰、連打 7 晚累積，今晚輸了明晚討回來。`);
+    say(`結算：冠軍是${rank[0].name}（${rank[0].towns} 區），我方${COUNTIES[player].name}第 ${myRank} 名。正式版每晚八點開戰、一季一個月累積，今晚輸了明晚討回來。`);
   }
   renderPanel();
 }
