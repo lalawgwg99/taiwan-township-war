@@ -222,6 +222,12 @@ export class WarRoom {
     const w = this.countyWeather(idx);
     return w && w.rain ? RAIN_FACTOR : 1; // 雨天傷害與回補各降一成，封頂一成
   }
+  // 地形：0平原 1山區 2沿海（分類法見文件；山區回補+20%、沿海補給+10%，與天氣合併封頂±20%）
+  terrainOf(idx) { return TOWNS[idx][3] || 0; }
+  regenFactor(idx) {
+    const t = [1, 1.2, 1.1][this.terrainOf(idx)];
+    return Math.min(1.2, Math.max(0.8, this.weatherFactor(idx) * t));
+  }
   typhoonCeasefire(idx) {
     const w = this.countyWeather(idx);
     return !!(w && w.typhoon);
@@ -292,7 +298,11 @@ export class WarRoom {
   }
   maintenanceCost(faction) {
     const territory = this.owner.filter(o => o === faction).length;
-    return Math.max(0, territory - MAINT_FREE) * MAINT_PER_TOWN;
+    const over = Math.max(0, territory - MAINT_FREE);
+    // 山區維護較貴：每座山區領地每日+1（上限不超過超額領地數）
+    let mountain = 0;
+    for (let i = 0; i < N; i++) if (this.owner[i] === faction && this.terrainOf(i) === 1) mountain++;
+    return over * MAINT_PER_TOWN + Math.min(over, mountain);
   }
   countyPanel(faction) {
     const tiers = this.tiersOf(faction);
@@ -372,7 +382,7 @@ export class WarRoom {
       if (this.lastHitAt[i] && idle > 60000) {
         const f = this.owner[i];
         tierCache[f] ??= this.tiersOf(f);
-        const factor = TIER_HEAL[tierCache[f][i] || "border"] * this.weatherFactor(i);
+        const factor = TIER_HEAL[tierCache[f][i] || "border"] * this.regenFactor(i); // 地形+天氣回補
         this.hp[i] = Math.min(MAX_HP, this.hp[i] + (idle - 60000) / 1000 * factor);
         this.lastHitAt[i] = now - 60000;
       }
@@ -552,7 +562,7 @@ export class WarRoom {
 
     if (this.owner[idx] === faction) {
       // Heal own town（雨天回補降一成）。
-      const heal = BASE_DMG * clicks * (idx === sess.home ? 1.5 : 1) * this.weatherFactor(idx);
+      const heal = BASE_DMG * clicks * (idx === sess.home ? 1.5 : 1) * this.regenFactor(idx);
       const before = this.hp[idx];
       this.hp[idx] = Math.min(MAX_HP, this.hp[idx] + heal);
       if (this.hp[idx] > before && rec && rec.contrib < CONTRIB_CAP) { rec.contrib += 1; rec.nightly = (rec.nightly||0)+1; rec.weekly = (rec.weekly||0)+1; }
@@ -592,7 +602,7 @@ export class WarRoom {
     const healRate = (20 * Math.max(0, 1 - defendersOnline / 20) + Math.min(10, garrison / 50)
       + (govOnline ? 5 : 0))
       * Math.max(0.55, Math.min(1.15, 38 / Math.max(1, defTerritory))) * fatigue
-      * tierFactor * fullBonus * this.weatherFactor(idx); // 雨天守軍回補降一成
+      * tierFactor * fullBonus * this.regenFactor(idx); // 雨天-10%、山區+20%、沿海+10%，封頂±20%
     if (this.lastHitAt[idx]) {
       const elapsed = Math.min(1, (now - this.lastHitAt[idx]) / 1000);
       this.hp[idx] = Math.min(MAX_HP, this.hp[idx] + healRate * elapsed);
@@ -609,7 +619,9 @@ export class WarRoom {
       rec.troops -= spend;
       var troopBonus = 1 + Math.min(0.5, spend / 100);
     }
-    let mult = (typeof troopBonus === "number" ? troopBonus : 1) * this.weatherFactor(idx); // 雨天傷害降一成
+    const terrainAtk = (this.terrainOf(idx) === 1 && this.terrainOf(sess.home) === 0) ? 0.9 : 1; // 平原打進山區-10%
+    const envF = Math.max(0.8, this.weatherFactor(idx) * terrainAtk); // 環境影響封頂-20%
+    let mult = (typeof troopBonus === "number" ? troopBonus : 1) * envF;
     if (TOWNS[idx][1] === faction) mult *= 1.5;               // reclaim home county
     if (territory === 0) mult *= 3;                            // 亡國
     else if (territory < 38) mult *= 1 + (38 - territory) / 38 * 0.5; // weak-side
@@ -631,7 +643,14 @@ export class WarRoom {
         rec.captures[idx] = n;
         const gain = Math.round(10 * Math.pow(0.5, n - 1));
         rec.contrib += gain; rec.nightly = (rec.nightly||0) + gain; rec.weekly = (rec.weekly||0) + gain;
-        rec.coins = (rec.coins||0) + 14; rec.exp = (rec.exp||0) + 20;
+        rec.coins = (rec.coins||0) + [18, 9, 14][this.terrainOf(idx)]; // 平原攻下金幣多、山區少
+        rec.exp = (rec.exp||0) + 20;
+        // 補給空投掉落：沿海25%、其他10%
+        if (Math.random() < (this.terrainOf(idx) === 2 ? 0.25 : 0.10)) {
+          if (Math.random() < 0.5) { rec.items = rec.items || { heal: 0, double: 0 }; rec.items.heal = Math.min(5, (rec.items.heal||0) + 1); }
+          else rec.coins += 20;
+          this.events.push({ kind: "drop", idx, town: TOWNS[idx][0], by: sess.name, at: now });
+        }
         rec.nightlyCaptures = (rec.nightlyCaptures || 0) + 1;
         // 攻城稅：每攻下一區 2 金幣入縣市金庫，付領地維護
         this.treasury[faction] = (this.treasury[faction] || 0) + 2;

@@ -64,14 +64,14 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   ok(Object.values(tiers).includes("core"), "核心判定存在");
   ok(Object.values(tiers).includes("border"), "邊境判定存在");
   const panel = room.countyPanel(7);
-  ok(panel.exclave >= 1 && panel.dailyCost === Math.max(0, panel.territory - 38) * 2,
+  ok(panel.exclave >= 1 && panel.dailyCost === Math.max(0, panel.territory - 38) * 2 + Math.min(Math.max(0, panel.territory - 38), 4), // +山區維護（高雄山區領地）
     "縣市面板：飛地數與維護成本公式");
   // exclave regen half vs core
   room.hp[0] = 50; room.lastHitAt[0] = Date.now() - 61000;
   const coreIdx = +Object.keys(tiers).find(i => tiers[i] === "core");
   room.hp[coreIdx] = 50; room.lastHitAt[coreIdx] = Date.now() - 61000;
   room.applyRegen(Date.now());
-  ok(Math.abs(room.hp[0] - 50.5) < 0.01, "飛地回補減半 (50->50.5): " + room.hp[0]);
+  ok(Math.abs(room.hp[0] - 50.55) < 0.01, "飛地回補減半×沿海補給1.1 (50->50.55): " + room.hp[0]);
   ok(room.hp[coreIdx] > room.hp[0], "核心回補快於飛地: " + room.hp[coreIdx]);
 }
 
@@ -285,3 +285,26 @@ console.log("SEASON ASSERTS DONE", process.exitCode ? "WITH FAILURES" : "ALL PAS
     "天氣係數封頂一成（雨0.9/晴1）");
 }
 console.log("WEATHER ASSERTS DONE", process.exitCode ? "WITH FAILURES" : "ALL PASS");
+
+// --- 9. terrain: mountain/coast/plain factors, plain->mountain -10%, cap 20% ---
+{
+  const room = makeRoom(); await room.load();
+  ok(room.terrainOf(185) === 0 && room.regenFactor(185) === 1, "平原鳳山回補係數1");
+  const mIdx = 11; // 南庄鄉 山區
+  ok(room.terrainOf(mIdx) === 1 && Math.abs(room.regenFactor(mIdx) - 1.2) < 1e-9,
+    `山區守軍回補+20% factor=${room.regenFactor(mIdx)}`);
+  ok(room.terrainOf(0) === 2 && Math.abs(room.regenFactor(0) - 1.1) < 1e-9,
+    "沿海成功鎮補給+10%");
+  async function attackFrom(home, idx) {
+    const r = makeRoom(); await r.load();
+    const ws = await connect(r, "ter1", home, "地形甲");
+    r.players.ter1.troops = 0; r.hp[idx] = 100;
+    await send(r, ws, { type: "hit", seq: 1, idx, count: 1 });
+    return 100 - r.hp[idx];
+  }
+  const dmgPlain = await attackFrom(10, 9);   // 峨眉(平原)->三灣(平原)
+  const dmgMount = await attackFrom(10, 11);  // 峨眉(平原)->南庄(山區)
+  ok(dmgPlain > 0 && Math.abs(dmgMount / dmgPlain - 0.9) < 0.001,
+    `平原打進山區傷害-10% plain=${dmgPlain.toFixed(2)} mount=${dmgMount.toFixed(2)}`);
+}
+console.log("TERRAIN ASSERTS DONE", process.exitCode ? "WITH FAILURES" : "ALL PASS");

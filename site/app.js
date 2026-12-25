@@ -59,8 +59,12 @@ g.appendChild(fxLayer);
 // towns get a red hatch overlay; player towns are navy shaded by HP;
 // non-front enemy towns are desaturated so the front reads instantly.
 const defs = document.createElementNS(NS, "defs");
-defs.innerHTML = `<pattern id="hatch" width="7" height="7" patternTransform="rotate(45)" patternUnits="userSpaceOnUse"><rect width="7" height="7" fill="rgba(184,41,32,.16)"/><line x1="0" y1="0" x2="0" y2="7" stroke="rgba(184,41,32,.75)" stroke-width="2.4"/></pattern>`;
+defs.innerHTML = `<pattern id="mountain" width="16" height="12" patternUnits="userSpaceOnUse"><path d="M1 10 L8 2 L15 10" fill="none" stroke="rgba(240,230,205,.7)" stroke-width="2.2"/></pattern><pattern id="hatch" width="7" height="7" patternTransform="rotate(45)" patternUnits="userSpaceOnUse"><rect width="7" height="7" fill="rgba(184,41,32,.16)"/><line x1="0" y1="0" x2="0" y2="7" stroke="rgba(184,41,32,.75)" stroke-width="2.4"/></pattern>`;
 svg.appendChild(defs);
+const mountainLayer = document.createElementNS(NS, "g");
+mountainLayer.setAttribute("pointer-events", "none");
+mountainLayer.setAttribute("class", "terrain-mountain");
+g.insertBefore(mountainLayer, fxLayer);
 const hatchLayer = document.createElementNS(NS, "g");
 hatchLayer.setAttribute("pointer-events", "none");
 g.insertBefore(hatchLayer, fxLayer);
@@ -746,6 +750,9 @@ function renderTowns(changed) {
     paths[i].classList.toggle("sel", i === selected);
     paths[i].classList.toggle("home", i === homeIdx);
   });
+  mountainLayer.innerHTML = TOWNS.map((t, i) => i)
+    .filter(i => TERRAIN[i] === 1 && (viewMode === "global" || zoneSet.has(i)))
+    .map(i => `<path d="${TOWNS[i].d}" fill="url(#mountain)"/>`).join("");
   hatchLayer.innerHTML = [...atk]
     .filter(i => viewMode === "global" || zoneSet.has(i))
     .map(i => `<path d="${TOWNS[i].d}" fill="url(#hatch)"/>`).join("");
@@ -804,6 +811,8 @@ function renderPanel() {
   if (selected >= 0) {
     const t = TOWNS[selected], own = state.owner[selected];
     $("selName").textContent = t.county + t.name;
+    const TERRAIN_TXT = ["平原・攻下金幣多", "山區・回補+20%", "沿海・空投多"];
+    const terrainTxt = TERRAIN_TXT[TERRAIN[selected] || 0];
     $("selInfo").textContent = own === player
       ? `我方領地，守軍 ${Math.round(state.hp[selected])}。點它或按住按鈕幫它補血。`
       : `${COUNTIES[own].name}領地，敵軍 ${Math.round(state.hp[selected])}。` +
@@ -811,9 +820,11 @@ function renderPanel() {
           : isExiled() && isMyAttackable(selected) ? "流亡軍團反攻，傷害 3 倍，點它直接打！"
           : isMyAttackable(selected)
             ? "跟我方接壤，點它直接打！" : "沒跟我方接壤，先打下它旁邊的鄉鎮。");
+
     $("hpFill").style.width = state.hp[selected] + "%";
     $("selHp").textContent = (selected === homeIdx ? "家鄉・" : "") +
       (own === player ? "守軍 " : "敵軍 ") + Math.round(state.hp[selected]);
+    $("selHp").textContent += "・" + terrainTxt;
     selLabel.setAttribute("x", t.x); selLabel.setAttribute("y", t.y - 8);
     selLabel.textContent = t.name;
     const act = $("act");

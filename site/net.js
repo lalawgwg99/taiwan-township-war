@@ -184,7 +184,7 @@
     if (!chip) {
       chip = document.createElement("div");
       chip.id = "ttwWeather";
-      chip.style.cssText = "position:absolute;z-index:15;left:8px;top:calc(84px + env(safe-area-inset-top,0px));" +
+      chip.style.cssText = "position:absolute;z-index:15;left:8px;top:calc(126px + env(safe-area-inset-top,0px));" +
         "background:rgba(13,22,36,.62);color:#dfe6ee;font-size:11px;font-weight:800;padding:3px 8px;" +
         "border-left:3px solid #5ec8ff;pointer-events:none;max-width:62vw";
       const stage = document.querySelector(".stage");
