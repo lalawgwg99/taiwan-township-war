@@ -26,8 +26,10 @@
       <span class="force-track"><i id="forceFill"></i></span>
       <span class="force-foe" id="forceFoe">敵軍 –</span>
     </div>
-    <button type="button" id="allyBtn" class="ally-btn">聯盟（連線版）</button>
-    <div class="rankmini" id="rankMini" aria-label="縣市排行榜前三名"></div>
+    <div class="quest-row">
+      <button type="button" id="allyBtn" class="ally-btn" aria-label="聯盟（連線版開放）">聯盟<small>連線版</small></button>
+      <div class="rankmini" id="rankMini" aria-label="縣市排行榜前三名"></div>
+    </div>
   </div>
 
   <!-- 上中：戰局時鐘 -->
@@ -76,9 +78,9 @@
 
   <!-- 下中：目前目標小牌 -->
   <section class="target-chip" aria-label="目前目標">
-    <p class="sel-name" id="selName">還沒選</p>
+    <p class="sel-line"><span class="sel-name" id="selName">還沒選</span><span class="sel-hp" id="selHp"></span></p>
     <div class="hpbar" aria-hidden="true"><i id="hpFill"></i></div>
-    <p class="sel-info" id="selInfo">點地圖上的鄉鎮</p>
+    <p class="sel-info" id="selInfo" hidden>點地圖上的鄉鎮</p>
     <div class="chip-row">
       <button type="button" id="reco" class="reco">鎖定最近前線</button>
       <button type="button" id="shoutBtn" class="shout">喊話支援</button>

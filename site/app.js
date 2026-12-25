@@ -25,11 +25,18 @@ const paths = TOWNS.map((t, i) => {
   g.appendChild(p);
   return p;
 });
-// county labels at mean centroid of its towns
+// county labels at mean centroid; small northern/adjacent counties get
+// hand offsets so labels never stack on each other at whole-island zoom
+const LABEL_OFF = {
+  "基隆市": [30, -16], "台北市": [-4, -18], "新北市": [-26, 22],
+  "桃園市": [-14, 14], "新竹市": [-28, -10], "新竹縣": [16, 16],
+  "嘉義市": [38, 2], "嘉義縣": [-34, 4],
+};
 COUNTIES.forEach((c, ci) => {
   const ts = TOWNS.filter(t => t.c === ci);
-  const x = ts.reduce((s, t) => s + t.x, 0) / ts.length;
-  const y = ts.reduce((s, t) => s + t.y, 0) / ts.length;
+  const off = LABEL_OFF[c.name] || [0, 0];
+  const x = ts.reduce((s, t) => s + t.x, 0) / ts.length + off[0];
+  const y = ts.reduce((s, t) => s + t.y, 0) / ts.length + off[1];
   const el = document.createElementNS(NS, "text");
   el.setAttribute("x", x); el.setAttribute("y", y);
   el.setAttribute("class", "county-label");
@@ -268,7 +275,7 @@ let view = { x: 0, y: 0, k: 1 };
 function applyView() {
   clampView();
   g.setAttribute("transform", `translate(${view.x} ${view.y}) scale(${view.k})`);
-  const fs = Math.max(6, 15 / Math.sqrt(Math.max(view.k, 0.35)));
+  const fs = Math.max(6, 13 / Math.sqrt(Math.max(view.k, 0.35)));
   document.querySelectorAll(".county-label").forEach(el => el.style.fontSize = fs + "px");
   selLabel.style.fontSize = Math.max(5, 10.5 / Math.sqrt(Math.max(view.k, 0.35))) + "px";
   questArrow.style.fontSize = Math.max(6, 10 / Math.sqrt(Math.max(view.k, 0.35))) + "px";
@@ -356,7 +363,7 @@ function setMode(mode) {
     btn.setAttribute("aria-pressed", "true");
     renderTowns(null);
     fitMain(true);
-    say("全台戰況：各地混戰都看得到。點「回我的戰區」回去專心打。");
+    say("全台戰況，點「回我的戰區」回去專心打。");
   } else {
     viewMode = "zone";
     document.body.classList.add("zone-mode");
@@ -707,7 +714,7 @@ function renderTowns(changed) {
     paths[i].classList.toggle("boss-target", i === bossTarget && elapsed < bossUntil);
     paths[i].classList.toggle("protected", elapsed < (protectedUntil[i] || 0));
     townLabels[i].classList.toggle("front",
-      !fogged && (atk.has(i) || i === homeIdx || i === selected || i === questIdx));
+      !fogged && (i === homeIdx || i === selected || i === questIdx || i === recoIdx));
     if (changed && !changed.has(i) && i !== selected && !atk.has(i) && state.owner[i] !== player) return;
     paths[i].setAttribute("fill", townFill(i, atk));
     paths[i].classList.toggle("sel", i === selected);
@@ -724,7 +731,8 @@ function renderTowns(changed) {
   const reco = $("reco");
   if (recoIdx >= 0 && !over) {
     reco.disabled = false;
-    reco.textContent = `鎖定前線：${TOWNS[recoIdx].name}`;
+    reco.textContent = "鎖定前線";
+    reco.title = `鎖定最近前線：${TOWNS[recoIdx].county}${TOWNS[recoIdx].name}`;
   } else { reco.disabled = true; reco.textContent = "無可打敵區"; }
 }
 function renderPanel() {
@@ -738,7 +746,7 @@ function renderPanel() {
     lastLand = mine;
   }
   const fc = forceCounts();
-  $("forceMe").textContent = `我方守軍 ${Math.round(fc.me)}`;
+  $("forceMe").textContent = `守軍 ${Math.round(fc.me)}`;
   $("forceFoe").textContent = `敵軍 ${Math.round(fc.foe)}`;
   $("forceFill").style.width = (fc.me + fc.foe ? fc.me / (fc.me + fc.foe) * 100 : 50) + "%";
   const shoutLeft = Math.ceil(shoutReadyAt - elapsed);
@@ -769,7 +777,7 @@ function renderPanel() {
   ).join("");
   if (selected >= 0) {
     const t = TOWNS[selected], own = state.owner[selected];
-    $("selName").textContent = t.county + t.name + (selected === homeIdx ? "（家鄉）" : "");
+    $("selName").textContent = t.county + t.name;
     $("selInfo").textContent = own === player
       ? `我方領地，守軍 ${Math.round(state.hp[selected])}。點它或按住按鈕幫它補血。`
       : `${COUNTIES[own].name}領地，敵軍 ${Math.round(state.hp[selected])}。` +
@@ -778,6 +786,8 @@ function renderPanel() {
           : isMyAttackable(selected)
             ? "跟我方接壤，點它直接打！" : "沒跟我方接壤，先打下它旁邊的鄉鎮。");
     $("hpFill").style.width = state.hp[selected] + "%";
+    $("selHp").textContent = (selected === homeIdx ? "家鄉・" : "") +
+      (own === player ? "守軍 " : "敵軍 ") + Math.round(state.hp[selected]);
     selLabel.setAttribute("x", t.x); selLabel.setAttribute("y", t.y - 8);
     selLabel.textContent = t.name;
     const act = $("act");
@@ -1000,10 +1010,10 @@ function tick() {
     beep(990, .18, "triangle");
   }
   if (elapsed < frenzyUntil) {
-    chip.textContent = `攻擊加倍 ${frenzyUntil - elapsed}s`;
+    chip.textContent = `加倍中${frenzyUntil - elapsed}s`;
     chip.classList.add("frenzy");
   } else {
-    chip.textContent = `攻擊加倍 ${nextFrenzyAt - elapsed}s後`;
+    chip.textContent = `加倍${nextFrenzyAt - elapsed}s後`;
     chip.classList.remove("frenzy");
   }
   bossTick();
@@ -1280,25 +1290,24 @@ function updateGoalbar() {
   const myRank = rank.findIndex(r => r.county === player) + 1;
   let text, boss = false;
   if (isExiled()) {
-    text = `流亡軍團：從${TOWNS[homeIdx].name}周邊反攻，傷害 3 倍！`;
+    text = `流亡軍團：${TOWNS[homeIdx].name}周邊反攻・3 倍！`;
     boss = true;
   } else if (state.owner[homeIdx] !== player) {
-    text = `搶回${TOWNS[homeIdx].county}${TOWNS[homeIdx].name}（敵軍 ${Math.round(state.hp[homeIdx])}，打它 1.5 倍）`;
+    text = `搶回${TOWNS[homeIdx].name}・敵軍 ${Math.round(state.hp[homeIdx])}・1.5 倍`;
     boss = true;
   } else if (elapsed < bossUntil && bossTarget >= 0) {
-    text = `攻堅挑戰：${bossUntil - elapsed} 秒內攻下${TOWNS[bossTarget].name}（守軍回血加倍）！`;
+    text = `攻堅：${bossUntil - elapsed} 秒攻下${TOWNS[bossTarget].name}！`;
     boss = true;
   } else if (questStep < 3 && questIdx >= 0) {
-    text = `任務 ${questStep + 1}/3：攻下${TOWNS[questIdx].county}${TOWNS[questIdx].name}` +
-           `（血量 ${Math.round(state.hp[questIdx])}）｜第 ${myRank} 名`;
+    text = `任務 ${questStep + 1}/3 攻下${TOWNS[questIdx].name}`;
   } else if (mainQuestIdx < MAIN_QUESTS.length) {
-    text = `主線：${MAIN_QUESTS[mainQuestIdx].text()}｜第 ${myRank} 名・佔全台 ${Math.round(landCount() / 368 * 100)}%`;
+    text = `主線：${MAIN_QUESTS[mainQuestIdx].text()}`;
   } else {
     const diff = myRank > 1 ? rank[myRank - 2].towns - landCount() + 1 : 0;
-    text = `目標：攻下更多鄉鎮，守住${TOWNS[homeIdx].name}｜第 ${myRank} 名・佔全台 ` +
-           `${Math.round(landCount() / 368 * 100)}%` + (diff ? `・再攻 ${diff} 區追上第 ${myRank - 1} 名` : "・守住領先！");
+    text = `第 ${myRank} 名・佔全台 ${Math.round(landCount() / 368 * 100)}%` +
+           (diff ? `・再攻 ${diff} 區追上前一名` : "・守住領先！");
   }
-  if (text !== lastGoalText) { bar.textContent = text; lastGoalText = text; }
+  if (text !== lastGoalText) { bar.textContent = text; bar.title = text; lastGoalText = text; }
   bar.classList.toggle("boss", boss);
 }
 
