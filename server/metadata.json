@@ -1,0 +1,1 @@
+{"main_module":"worker.js","compatibility_date":"2025-01-01","bindings":[{"type":"durable_object_namespace","name":"WAR_ROOM","class_name":"WarRoom"}]}
