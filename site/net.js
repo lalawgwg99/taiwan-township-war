@@ -3,7 +3,7 @@
 (function () {
   "use strict";
   const WS_URL = "wss://taiwan-township-war-room.lalawgwg99.workers.dev/ws";
-  let ws = null, seq = 0, connected = false, spectator = false;
+  let ws = null, seq = 0, connected = false, spectator = false, everConnected = false;
   let pending = {}; // townIdx -> clicks since last flush
   let flushTimer = null, reconnects = 0;
 
@@ -19,9 +19,35 @@
   function setLabel(text) {
     document.querySelectorAll(".proto").forEach(el => { el.textContent = text; });
   }
+  function setNetState(mode) {
+    // mode: online | spectator | offline. Never-connected is trial mode
+    // (not a fault); only a drop after a real connection says reconnecting.
+    if (mode === "online") setLabel("連線版測試中・真人對戰");
+    else if (mode === "spectator") setLabel("連線版測試中・人數已滿先觀戰");
+    else if (everConnected && reconnects < 5) {
+      setLabel("連線中斷・重連中…");
+      const on = document.querySelector(".online-soon");
+      if (on) on.textContent = "真人在線：重連中（不顯示假人數）";
+    } else if (everConnected) {
+      setLabel("試玩模式・每晚 20:00 開放真人會戰");
+      const on = document.querySelector(".online-soon");
+      if (on) on.textContent = "真人會戰每晚 20:00–22:00";
+    } else {
+      setLabel("試玩模式・每晚 20:00 開放真人會戰");
+      const on = document.querySelector(".online-soon");
+      if (on) on.textContent = "真人會戰每晚 20:00–22:00";
+    }
+    document.querySelectorAll("[data-net-note]").forEach(el => {
+      el.textContent = mode === "offline"
+        ? (everConnected
+          ? "跟伺服器的連線中斷了，正在重連；重連前先單人練習（電腦只防守）。連上後自動切回真人對戰，在線人數顯示真實數字。"
+          : "現在是試玩模式：先單人練習（電腦只防守不主動攻擊），真人會戰每晚 20:00–22:00 主戰場。連上伺服器後在線人數顯示真實數字。")
+        : "連線版小規模測試中：現在是真人對戰，在線人數是伺服器真實數字；連不上會退回試玩模式並明示。";
+    });
+  }
   function setOnline(o) {
     const el = document.querySelector(".online-soon");
-    if (el && o) el.textContent = `真人在線：同鄉 ${o.town}・同縣市 ${o.county}・全台 ${o.total}`;
+    if (el && o) el.textContent = `在線 全台 ${o.total}・縣市 ${o.county}・同鄉 ${o.town}`;
   }
   function applyChanged(changed) {
     if (!changed || typeof state === "undefined" || !state) return;
@@ -43,19 +69,20 @@
     ws.onmessage = e => {
       let m; try { m = JSON.parse(e.data); } catch (err) { return; }
       if (m.type === "snapshot") {
+        everConnected = true;
         spectator = !!m.spectator;
         state.owner = m.owner.slice();
         state.hp = m.hp.slice();
         if (typeof renderTowns === "function") renderTowns();
         if (typeof renderPanel === "function") renderPanel();
-        setLabel(spectator ? "連線版測試中・人數已滿先觀戰" : "連線版小規模測試中・真人對戰");
+        setNetState(spectator ? "spectator" : "online");
         setOnline(m.online);
         myCoins = (m.you && m.you.coins) || 0;
         if (m.you && m.you.rank) {
           const nm = document.getElementById("charName");
           if (nm && !nm.textContent.includes("・")) nm.textContent += "・" + m.you.rank;
           const on = document.querySelector(".online-soon");
-          if (on) on.textContent += `｜軍團兵力 ${m.you.troops}/${m.you.troopCap}`;
+          if (on) on.textContent += `｜兵力 ${m.you.troops}/${m.you.troopCap}`;
           const ll = document.getElementById("legionLine");
           if (ll) ll.textContent = `軍階 ${m.you.rank}・帶兵 ${m.you.troops}/${m.you.troopCap}（上限隨軍階增加，新兵 50 → 軍團長 1000；攻城消耗兵力、約 1 小時補滿）。`;
         }
@@ -131,7 +158,7 @@
     };
     ws.onclose = () => {
       connected = false;
-      setLabel("連線中斷・單人原型模式");
+      setNetState("offline");
       if (reconnects < 5) { reconnects++; setTimeout(connect, 2000 * reconnects); }
     };
     ws.onerror = () => { try { ws.close(); } catch (e) { /* noop */ } };
@@ -184,9 +211,9 @@
     if (!chip) {
       chip = document.createElement("div");
       chip.id = "ttwWeather";
-      chip.style.cssText = "position:absolute;z-index:15;left:8px;top:calc(126px + env(safe-area-inset-top,0px));" +
+      chip.style.cssText = "position:absolute;z-index:15;left:8px;top:calc(66px + env(safe-area-inset-top,0px));" +
         "background:rgba(13,22,36,.62);color:#dfe6ee;font-size:11px;font-weight:800;padding:3px 8px;" +
-        "border-left:3px solid #5ec8ff;pointer-events:none;max-width:62vw";
+        "border-left:3px solid #5ec8ff;pointer-events:none;max-width:min(58vw,340px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis";
       const stage = document.querySelector(".stage");
       if (stage) stage.appendChild(chip);
     }

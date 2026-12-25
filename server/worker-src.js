@@ -7,7 +7,10 @@ const TOWNS = MAP.towns;                     // [name, countyIdx, [neighbors]]
 const N = TOWNS.length;                      // 368
 const MAX_HP = 100, CAPTURE_HP = 55;
 const MAX_PLAYERS = 200;                     // small-scale cap; beyond = spectator
-const MAX_PER_IP = 5;
+const MAX_SPECTATORS = 200;                  // spectator sockets are capped too (hard limit, no quota guessing)
+const MAX_PER_IP = 5;                        // playing seats per IP; beyond = spectator
+const MAX_PER_IP_TOTAL = 12;                 // all sockets per IP (players + spectators)
+const MAX_MSG_PER_10S = 30;                  // per-session message cap (hit batches are 1/s legit)
 const MAX_CLICKS_PER_SEC = 8;
 const MAX_BATCH = 32;
 const MIN_BATCH_MS = 900;
@@ -462,14 +465,22 @@ export class WarRoom {
       if (s.token === token) { try { ws.close(4001, "replaced"); } catch {} this.sessions.delete(ws); }
     }
     const playerCount = [...this.sessions.values()].filter(s => !s.spectator).length;
+    const spectatorCount = [...this.sessions.values()].filter(s => s.spectator).length;
     const ipCount = [...this.sessions.values()].filter(s => s.ipHash === ipHash && !s.spectator).length;
+    const ipTotal = [...this.sessions.values()].filter(s => s.ipHash === ipHash).length;
     const spectator = playerCount >= MAX_PLAYERS || ipCount >= MAX_PER_IP;
+    // Hard caps (free-tier protection without guessing quota %): full house
+    // or one IP flooding sockets gets a clean 503/429, never a silent queue.
+    if (spectator && spectatorCount >= MAX_SPECTATORS)
+      return new Response("room full", { status: 503, headers: CORS });
+    if (ipTotal >= MAX_PER_IP_TOTAL)
+      return new Response("too many connections from this IP", { status: 429, headers: CORS });
 
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
     const sess = {
       token, name, home, faction: TOWNS[home][1], ipHash, spectator,
-      lastSeq: 0, lastBatchAt: 0, clicks: [], shoutAt: 0,
+      lastSeq: 0, lastBatchAt: 0, clicks: [], shoutAt: 0, msgTimes: [],
     };
     // Season hometown lock: first home this season wins.
     const rec = this.players[token];
@@ -507,7 +518,7 @@ export class WarRoom {
     let s = this.sessions.get(ws);
     if (!s) {
       const a = ws.deserializeAttachment() || {};
-      s = { ...a, lastSeq: 0, lastBatchAt: 0, clicks: [], shoutAt: 0 };
+      s = { ...a, lastSeq: 0, lastBatchAt: 0, clicks: [], shoutAt: 0, msgTimes: [] };
       this.sessions.set(ws, s);
     }
     return s;
@@ -517,6 +528,15 @@ export class WarRoom {
     await this.load();
     this.msgCount++;
     const sess = this.sessionOf(ws);
+    // Generic per-session flood cap: non-hit handlers persist to storage,
+    // so unbounded buy/vote/deposit spam must not become storage writes.
+    const nowMs = Date.now();
+    sess.msgTimes = (sess.msgTimes || []).filter(t => nowMs - t < 10000);
+    if (sess.msgTimes.length >= MAX_MSG_PER_10S) {
+      ws.send(JSON.stringify({ type: "reject", reason: "msg-rate-limit" }));
+      return;
+    }
+    sess.msgTimes.push(nowMs);
     let msg;
     try { msg = JSON.parse(raw); } catch { return; }
     if (msg.type === "ping") { ws.send(JSON.stringify({ type: "pong", t: Date.now() })); return; }
@@ -1082,7 +1102,9 @@ export class WarRoom {
   }
 
   broadcast() {
-    if (!this.dirty.size && !this.events.length && this.sessions.size === 0) return;
+    // No changes = no wake-up message. Online counts ride the next delta
+    // or the connecting player's own snapshot; idle rooms stay hibernated.
+    if (!this.dirty.size && !this.events.length) return;
     const oc = this.onlineCounts();
     const changed = [...this.dirty].map(i => [i, this.owner[i], Math.round(this.hp[i])]);
     const events = this.events.splice(0);
