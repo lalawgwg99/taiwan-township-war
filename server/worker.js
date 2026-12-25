@@ -44,6 +44,36 @@ function rankOf(rec) {
 function taipeiDate() { return new Date(Date.now() + 8*3600e3).toISOString().slice(0,10); }
 const BASE_DMG = 12;
 
+// 真實天氣小影響：中央氣象署開放資料需 API key（2026-12-25 實測免 key 回 401），
+// 改用免 key 的 Open-Meteo 現況資料，來源與更新時間隨資料下發，絕不編造。
+// 雨天該區傷害與回補各降一成（係數 0.9 封頂）；陣風達颱風級（≥118km/h，
+// 蒲福 12 級）該縣市停戰保護領地。官方颱風警報需氣象署 key，文件註明。
+const WEATHER_SOURCE = "Open-Meteo（免 key 公開資料）";
+const WEATHER_TTL_MS = 3600e3; // 伺服器每小時更新一次快取，不逐玩家打 API
+const RAIN_FACTOR = 0.9;
+const TYPHOON_GUST_KMH = 118;
+// 22 縣市代表座標，順序同 COUNTIES
+const COUNTY_GEO = [
+  [22.75,121.15],[22.55,120.62],[23.71,120.43],[24.05,120.52],[24.49,120.82],
+  [24.83,121.01],[23.46,120.57],[22.62,120.31],[24.70,121.74],[26.15,119.95],
+  [24.44,118.38],[24.14,120.68],[23.57,119.58],[23.91,120.97],[23.99,121.60],
+  [25.13,121.74],[25.03,121.56],[25.01,121.47],[22.99,120.21],[24.99,121.30],
+  [23.48,120.45],[24.80,120.97],
+];
+function weatherLabel(code) {
+  if (code === 0) return "晴";
+  if (code <= 2) return "多雲";
+  if (code === 3) return "陰";
+  if (code === 45 || code === 48) return "霧";
+  if (code >= 95) return "雷雨";
+  if ((code >= 71 && code <= 77) || code === 85 || code === 86) return "雪";
+  if (code >= 51) return "雨";
+  return "多雲";
+}
+function isRainCode(code, precip) {
+  return precip > 0 || (code >= 51 && code <= 67) || (code >= 80 && code <= 82) || code >= 95;
+}
+
 // 賽季定版：一季一個自然月（UTC+8 月初到月底），每週小結算，月底大結算+領地重置。
 function seasonId(now) {
   const tpe = new Date(now + 8 * 3600e3);
@@ -150,6 +180,51 @@ export class WarRoom {
       this.protectedUntil = new Array(N).fill(0);
     })();
     return this.loaded;
+  }
+
+  // 天氣快取：每小時向 Open-Meteo 抓一次 22 縣市現況，存 DO storage。
+  async refreshWeather() {
+    if (this.weatherOverride) { this.weather = this.weatherOverride; return this.weather; }
+    const now = Date.now();
+    if (!this.weather) {
+      try { this.weather = await this.state.storage.get("weather"); } catch (e) { /* ignore */ }
+    }
+    if (this.weather && now - this.weather.at < WEATHER_TTL_MS) return this.weather;
+    try {
+      const lat = COUNTY_GEO.map(g => g[0]).join(",");
+      const lon = COUNTY_GEO.map(g => g[1]).join(",");
+      const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}` +
+        `&current=weather_code,precipitation,wind_gusts_10m&timezone=Asia%2FTaipei`;
+      const resp = await fetch(url);
+      if (!resp.ok) throw new Error("weather http " + resp.status);
+      const data = await resp.json();
+      const list = Array.isArray(data) ? data : [data];
+      const counties = COUNTIES.map((name, i) => {
+        const cur = (list[i] && list[i].current) || {};
+        const code = cur.weather_code ?? 3, precip = cur.precipitation ?? 0, gust = cur.wind_gusts_10m ?? 0;
+        return { county: name, code, precip, gust: Math.round(gust),
+          label: weatherLabel(code), rain: isRainCode(code, precip),
+          typhoon: gust >= TYPHOON_GUST_KMH };
+      });
+      this.weather = { at: now, source: WEATHER_SOURCE, counties };
+      await this.state.storage.put("weather", this.weather);
+    } catch (e) {
+      // 抓不到就沿用舊快取；完全沒有就回 null，前端明示暫無資料，不編造
+      if (!this.weather) this.weather = null;
+    }
+    return this.weather;
+  }
+  countyWeather(idx) {
+    if (!this.weather || !this.weather.counties) return null;
+    return this.weather.counties[TOWNS[idx][1]] || null;
+  }
+  weatherFactor(idx) {
+    const w = this.countyWeather(idx);
+    return w && w.rain ? RAIN_FACTOR : 1; // 雨天傷害與回補各降一成，封頂一成
+  }
+  typhoonCeasefire(idx) {
+    const w = this.countyWeather(idx);
+    return !!(w && w.typhoon);
   }
 
   rankingOf(owner) {
@@ -297,7 +372,7 @@ export class WarRoom {
       if (this.lastHitAt[i] && idle > 60000) {
         const f = this.owner[i];
         tierCache[f] ??= this.tiersOf(f);
-        const factor = TIER_HEAL[tierCache[f][i] || "border"];
+        const factor = TIER_HEAL[tierCache[f][i] || "border"] * this.weatherFactor(i);
         this.hp[i] = Math.min(MAX_HP, this.hp[i] + (idle - 60000) / 1000 * factor);
         this.lastHitAt[i] = now - 60000;
       }
@@ -341,12 +416,18 @@ export class WarRoom {
       seasonEndsAt: seasonEndsAt(this.season),
       weeklyEndsAt: weekEndsAt(Date.now()),
       ally: this.allyState(),
+      weather: this.weather ? {
+        at: this.weather.at, source: this.weather.source,
+        mine: this.weather.counties[sess.faction] || null,
+        all: this.weather.counties,
+      } : null,
       serverTime: Date.now(),
     };
   }
 
   async fetch(request) {
     await this.load();
+    await this.refreshWeather();
     this.settleNightly();
     const url = new URL(request.url);
     if (url.pathname === "/snapshot") {
@@ -470,8 +551,8 @@ export class WarRoom {
     const territory = this.owner.filter(o => o === faction).length;
 
     if (this.owner[idx] === faction) {
-      // Heal own town.
-      const heal = BASE_DMG * clicks * (idx === sess.home ? 1.5 : 1);
+      // Heal own town（雨天回補降一成）。
+      const heal = BASE_DMG * clicks * (idx === sess.home ? 1.5 : 1) * this.weatherFactor(idx);
       const before = this.hp[idx];
       this.hp[idx] = Math.min(MAX_HP, this.hp[idx] + heal);
       if (this.hp[idx] > before && rec && rec.contrib < CONTRIB_CAP) { rec.contrib += 1; rec.nightly = (rec.nightly||0)+1; rec.weekly = (rec.weekly||0)+1; }
@@ -487,6 +568,7 @@ export class WarRoom {
     const borders = TOWNS[idx][2].some(j => this.owner[j] === faction);
     const exile = territory === 0 && (idx === sess.home || TOWNS[idx][2].includes(sess.home));
     if (!borders && !exile) return reject("not-adjacent");
+    if (this.typhoonCeasefire(idx)) return reject("typhoon-ceasefire"); // 颱風級強風縣市停戰，領地不掉
     if (now < this.protectedUntil[idx]) return reject("protected");
     const cf = this.ceasefireBetween(faction, this.owner[idx], now);
     if (cf) return reject(cf === "ally" ? "ally" : "ceasefire");
@@ -510,7 +592,7 @@ export class WarRoom {
     const healRate = (20 * Math.max(0, 1 - defendersOnline / 20) + Math.min(10, garrison / 50)
       + (govOnline ? 5 : 0))
       * Math.max(0.55, Math.min(1.15, 38 / Math.max(1, defTerritory))) * fatigue
-      * tierFactor * fullBonus;
+      * tierFactor * fullBonus * this.weatherFactor(idx); // 雨天守軍回補降一成
     if (this.lastHitAt[idx]) {
       const elapsed = Math.min(1, (now - this.lastHitAt[idx]) / 1000);
       this.hp[idx] = Math.min(MAX_HP, this.hp[idx] + healRate * elapsed);
@@ -527,7 +609,7 @@ export class WarRoom {
       rec.troops -= spend;
       var troopBonus = 1 + Math.min(0.5, spend / 100);
     }
-    let mult = (typeof troopBonus === "number" ? troopBonus : 1);
+    let mult = (typeof troopBonus === "number" ? troopBonus : 1) * this.weatherFactor(idx); // 雨天傷害降一成
     if (TOWNS[idx][1] === faction) mult *= 1.5;               // reclaim home county
     if (territory === 0) mult *= 3;                            // 亡國
     else if (territory < 38) mult *= 1 + (38 - territory) / 38 * 0.5; // weak-side

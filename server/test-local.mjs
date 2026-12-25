@@ -252,3 +252,36 @@ console.log("TOTAL ASSERTS", assertCount, process.exitCode ? "WITH FAILURES" : "
   }
 }
 console.log("SEASON ASSERTS DONE", process.exitCode ? "WITH FAILURES" : "ALL PASS");
+
+// --- 8. real weather: rain factor 0.9 + typhoon ceasefire (simulated flag) ---
+{
+  const mkWeather = (rain, typhoon) => ({
+    at: Date.now(), source: "test-override",
+    counties: Array.from({ length: 22 }, (_, i) => ({
+      county: "c" + i, code: rain ? 61 : 0, precip: rain ? 1 : 0, gust: typhoon ? 130 : 10,
+      label: rain ? "雨" : "晴", rain: i === 1 && rain, typhoon: i === 1 && typhoon,
+    })),
+  });
+  async function attackWandan(weather) {
+    const room = makeRoom();
+    await room.load();
+    room.weatherOverride = weather;
+    await room.refreshWeather();
+    const ws = await connect(room, "wx1", 185, "天氣甲"); // 鳳山 高雄, 萬丹 idx8 屏東接壤
+    room.players.wx1.troops = 0;
+    room.hp[8] = 100;
+    await send(room, ws, { type: "hit", seq: 1, idx: 8, count: 1 });
+    return { room, ws, hp: room.hp[8] };
+  }
+  const dry = await attackWandan(mkWeather(false, false));
+  const wet = await attackWandan(mkWeather(true, false));
+  const dryDmg = 100 - dry.hp, wetDmg = 100 - wet.hp;
+  ok(dryDmg > 0 && Math.abs(wetDmg / dryDmg - 0.9) < 0.001,
+    `雨天傷害降一成 dry=${dryDmg.toFixed(2)} wet=${wetDmg.toFixed(2)}`);
+  const ty = await attackWandan(mkWeather(false, true));
+  ok(last(ty.ws, "reject")?.reason === "typhoon-ceasefire" && ty.hp === 100,
+    "颱風級強風停戰：攻擊被擋、領地血量不掉");
+  ok(wet.room.weatherFactor(8) === 0.9 && dry.room.weatherFactor(8) === 1,
+    "天氣係數封頂一成（雨0.9/晴1）");
+}
+console.log("WEATHER ASSERTS DONE", process.exitCode ? "WITH FAILURES" : "ALL PASS");

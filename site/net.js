@@ -61,6 +61,7 @@
         }
         shopUI();
         govUI();
+        weatherUI(m.weather);
         if (m.seasonEndsAt) seasonInfo = { label: m.seasonLabel, seasonEndsAt: m.seasonEndsAt, weeklyEndsAt: m.weeklyEndsAt };
         if (m.countyPanel) renderGov(m.countyPanel);
         if (m.ally) renderAlly(m.ally);
@@ -114,8 +115,9 @@
       } else if (m.type === "ally-proposed" || m.type === "ally-voted") {
         if (m.ally) renderAlly(m.ally);
         if (typeof say === "function") say(m.type === "ally-proposed" ? "提案送出，雙方投票期間停火。" : "投票完成，票數即時公開。");
-      } else if (m.type === "reject" && ["ally","ceasefire","abandon-cooldown","core-town","no-battle-record","proposal-pending","ally-too-young","rank-too-low","same-ip-vote"].includes(m.reason)) {
+      } else if (m.type === "reject" && ["ally","ceasefire","abandon-cooldown","core-town","no-battle-record","proposal-pending","ally-too-young","rank-too-low","same-ip-vote","typhoon-ceasefire"].includes(m.reason)) {
         const notes = { ally: "那是盟友的領地，系統擋下不能打。", ceasefire: "雙方停火中（投票/緩衝期），不能打。",
+          "typhoon-ceasefire": "該縣市陣風達颱風級，停戰保護中，領地不會掉。",
           "abandon-cooldown": "剛放棄的鄉鎮冷卻中，1 小時內不能重攻。", "core-town": "核心區不能放棄，只能放邊境或飛地。",
           "no-battle-record": "要有出戰紀錄才能投票聯盟。", "proposal-pending": "已有待投票提案，先投完這個。",
           "ally-too-young": "聯盟最短維持 48 小時，還不能退出。", "rank-too-low": "連長以上才能任守將，先打仗升軍階。",
@@ -167,6 +169,35 @@
     }
   }
 
+
+  // --- 真實天氣：戰場小標示＋治理頁各縣市表（來源與更新時間明示） ---
+  let lastWeather = null;
+  function weatherEffect(w) {
+    if (!w) return "暫無資料";
+    if (w.typhoon) return "陣風達颱風級・停戰保護";
+    if (w.rain) return "雨・傷害與回補 -10%";
+    return "無影響";
+  }
+  function weatherUI(weather) {
+    lastWeather = weather || null;
+    let chip = document.getElementById("ttwWeather");
+    if (!chip) {
+      chip = document.createElement("div");
+      chip.id = "ttwWeather";
+      chip.style.cssText = "position:absolute;z-index:15;left:8px;top:calc(84px + env(safe-area-inset-top,0px));" +
+        "background:rgba(13,22,36,.62);color:#dfe6ee;font-size:11px;font-weight:800;padding:3px 8px;" +
+        "border-left:3px solid #5ec8ff;pointer-events:none;max-width:62vw";
+      const stage = document.querySelector(".stage");
+      if (stage) stage.appendChild(chip);
+    }
+    if (!weather || !weather.mine) {
+      chip.textContent = "天氣資料暫時拿不到（不影響戰鬥）";
+      return;
+    }
+    const t = new Date(weather.at);
+    const hh = String(t.getHours()).padStart(2, "0"), mm = String(t.getMinutes()).padStart(2, "0");
+    chip.textContent = `${weather.mine.county} ${weather.mine.label}・${weatherEffect(weather.mine)}（${weather.source} ${hh}:${mm} 更新）`;
+  }
 
   // --- 軍需商店 UI (injected; server validates balance) ---
   const SHOP = [
@@ -238,6 +269,10 @@
       `<span style="opacity:.85">領地越多維護越高，付不起邊境守軍衰弱。飛地跟主領地不相連，補給線中斷、回補減半；連成一片才守得住。` +
       (cp.fullCounties.length ? `已治理整縣市：${cp.fullCounties.join("、")}（守軍回補 +10%）。` : "") +
       (cp.allies.length ? `盟友：${cp.allies.join("、")}。` : "") + `</span></details>` +
+      (lastWeather && lastWeather.all
+        ? `<details style="margin-top:6px"><summary style="min-height:44px;display:flex;align-items:center;cursor:pointer">各縣市天氣與影響（${lastWeather.source}）</summary>` +
+          lastWeather.all.map(w => `${w.county} ${w.label}・${weatherEffect(w)}`).join("<br>") + `</details>`
+        : `<div style="opacity:.8;margin-top:6px">天氣資料暫時拿不到，不影響戰鬥。</div>`) +
       `<div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">` +
       `<button type="button" id="ttwDeposit" style="min-height:48px;padding:0 14px;background:#b82920;color:#fff;border:0;border-radius:4px;white-space:nowrap">存 50 金幣入金庫</button>` +
       `<button type="button" id="ttwAbandon" style="min-height:48px;padding:0 14px;background:#333;color:#f6f2e9;border:1px solid #e0b354;border-radius:4px;white-space:nowrap">放棄選取的邊境區</button>` +
