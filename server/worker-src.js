@@ -148,6 +148,28 @@ export function isCleanText(text) {
   return true;
 }
 const DECLARATION_MS = 10 * 60 * 1000; // 插旗宣言 10 分鐘自動消失
+// 主戰每晚 21:00–21:45（台北）：21:00 開局、21:20 焦點、21:35 決戰、21:45 封盤。
+// 非主戰時段伺服器拒絕攻擊/補血（白天試玩是前端沙盒，不改正式版圖）。
+const BATTLE_START_MIN = 21 * 60, BATTLE_END_MIN = 21 * 60 + 45;
+const SHOT_COOLDOWN_MS = 2000; // 冷卻重擊：每位玩家 2 秒一發，伺服器驗
+const SHOT_CLICKS = 6; // 一發 = 舊版 6 下傷害，攻下一區時間同量級
+// 焦點鄉鎮（真實交通樞紐）：台北車站中正區、台中高鐵烏日區、高雄左營區
+const FOCUS_TOWNS = [291, 323, 355];
+export function battlePhaseAt(now = Date.now()) {
+  const tpe = new Date(now + 8 * 3600e3);
+  const mins = tpe.getUTCHours() * 60 + tpe.getUTCMinutes();
+  if (mins < BATTLE_START_MIN || mins >= BATTLE_END_MIN) return "hall";
+  if (mins < BATTLE_START_MIN + 20) return "opening";
+  if (mins < BATTLE_START_MIN + 35) return "focus";
+  return "decisive";
+}
+export function focusTownAt(now = Date.now()) {
+  if (battlePhaseAt(now) !== "focus") return -1;
+  const tpe = new Date(now + 8 * 3600e3);
+  const slot = Math.floor((tpe.getUTCMinutes() - 20) / 5); // 21:20/21:25/21:30
+  const day = Math.floor(now / 86400e3);
+  return FOCUS_TOWNS[(day + slot) % FOCUS_TOWNS.length];
+}
 const SCORE_INTERVAL_MS = 10 * 60 * 1000; // 區・時：每 10 分鐘累積一次領地數
 
 export class WarRoom {
@@ -185,6 +207,10 @@ export class WarRoom {
         this.scoreLastAt = saved.scoreLastAt || null;
         this.scoreWeekKey = saved.scoreWeekKey || null;
         this.declarations = saved.declarations || {};
+        this.lastNight = saved.lastNight || null;
+        this.reservations = saved.reservations || null;
+        this.metrics = saved.metrics || { nights: {} };
+        this.declarationWall = saved.declarationWall || [];
       } else {
         // New season (or first run): settle previous season idempotently, reset map.
         let carried = {};
@@ -226,6 +252,8 @@ export class WarRoom {
         this.scoreSeason = new Array(COUNTIES.length).fill(0);
         this.scoreLastAt = null; this.scoreWeekKey = null;
         this.declarations = {};
+        this.lastNight = null; this.reservations = null;
+        this.metrics = { nights: {} }; this.declarationWall = [];
         this.settledSeason = saved ? saved.season : null;
         await this.persist();
       }
@@ -307,6 +335,8 @@ export class WarRoom {
       scoreWeek: this.scoreWeek, scoreSeason: this.scoreSeason,
       scoreLastAt: this.scoreLastAt, scoreWeekKey: this.scoreWeekKey,
       declarations: this.declarations,
+      lastNight: this.lastNight, reservations: this.reservations,
+      metrics: this.metrics, declarationWall: this.declarationWall,
     });
   }
 
@@ -506,8 +536,45 @@ export class WarRoom {
     return out;
   }
 
+  battlePhase(now = Date.now()) {
+    if (this.battleOverride === true) return "opening";
+    if (this.battleOverride === false) return "hall";
+    return battlePhaseAt(now);
+  }
+  metricNight(dateKey) {
+    this.metrics = this.metrics || { nights: {} };
+    const n = this.metrics.nights[dateKey] ||
+      (this.metrics.nights[dateKey] = { players: [], cards: 0, cardUsers: [], shares: 0, shareUsers: [] });
+    // 只留最近 14 晚聚合
+    const keys = Object.keys(this.metrics.nights).sort();
+    while (keys.length > 14) delete this.metrics.nights[keys.shift()];
+    return n;
+  }
+  metricsSummary() {
+    const nights = (this.metrics && this.metrics.nights) || {};
+    const keys = Object.keys(nights).sort().slice(-7);
+    return keys.map(k => {
+      const n = nights[k];
+      const prev = nights[keys[keys.indexOf(k) - 1]];
+      const returned = prev && prev.players.length
+        ? n.players.filter(t => prev.players.includes(t)).length : null;
+      return { date: k, players: n.players.length, cards: n.cards,
+        shares: n.shares, shareUsers: n.shareUsers.length,
+        returnRate: returned === null ? null
+          : Math.round(returned / Math.max(1, prev.players.length) * 100) };
+    });
+  }
+  reservationState(sess) {
+    const today = taipeiDate();
+    if (!this.reservations || this.reservations.date !== today)
+      this.reservations = { date: today, tokens: [], ips: [] };
+    return { date: today, count: this.reservations.tokens.length,
+      mine: sess ? this.reservations.tokens.includes(sess.token) : false };
+  }
+
   snapshotFor(sess) {
     this.accrueScores();
+    this.settleNightly();
     this.applyRegen(Date.now());
     const oc = this.onlineCounts();
     return {
@@ -531,6 +598,13 @@ export class WarRoom {
       ranking: this.rankingOf(this.owner).slice(0, 5),
       scores: this.scoreRanking(),
       declarations: this.liveDeclarations(),
+      battle: { phase: this.battlePhase(), focusIdx: focusTownAt(),
+        focusTown: focusTownAt() >= 0 ? TOWNS[focusTownAt()][0] : null,
+        startMin: BATTLE_START_MIN, endMin: BATTLE_END_MIN },
+      lastNight: this.lastNight,
+      declarationWall: this.declarationWall || [],
+      reservations: this.reservationState(sess),
+      metrics: this.metricsSummary(),
       countyPanel: this.countyPanel(sess.faction),
       protected: this.protectedUntil
         .map((until, idx) => ({ idx, until })).filter(p => p.until > Date.now()),
@@ -663,6 +737,8 @@ export class WarRoom {
     else if (msg.type === "ally-propose") this.handleAllyPropose(ws, sess, msg);
     else if (msg.type === "ally-vote") this.handleAllyVote(ws, sess, msg);
     else if (msg.type === "ally-exit") this.handleAllyExit(ws, sess, msg);
+    else if (msg.type === "reserve") this.handleReserve(ws, sess);
+    else if (msg.type === "card") this.handleCard(ws, sess, msg);
     else if (msg.type === "declare") this.handleDeclare(ws, sess, msg);
     else if (msg.type === "report-declaration") this.handleReportDeclaration(ws, sess, msg);
     else if (msg.type === "invite-register") this.handleInviteRegister(ws, sess, msg);
@@ -676,17 +752,21 @@ export class WarRoom {
     const seq = msg.seq | 0;
     const reject = reason => ws.send(JSON.stringify({ type: "reject", reason, seq }));
     if (idx < 0 || idx >= N || count < 1) return reject("bad-target");
-    if (count > MAX_BATCH) return reject("batch-too-big");
     if (seq <= sess.lastSeq) return reject("replay");
-    if (now - sess.lastBatchAt < MIN_BATCH_MS && sess.lastBatchAt) return reject("too-fast");
-    // Sliding window: max 8 clicks/sec.
-    sess.clicks = sess.clicks.filter(t => now - t < 1000);
-    const allowed = Math.max(0, MAX_CLICKS_PER_SEC - sess.clicks.length);
-    const clicks = Math.min(count, allowed);
+    // 非主戰時段不改正式版圖（白天試玩走前端沙盒）
+    if (this.battlePhase(now) === "hall") return reject("off-hours");
+    // 冷卻重擊：每位玩家 2 秒一發，伺服器驗（腳本連送直接擋）
+    this.lastShotAt = this.lastShotAt || {};
+    const sinceShot = now - (this.lastShotAt[sess.token] || 0);
+    if (sinceShot < SHOT_COOLDOWN_MS)
+      return ws.send(JSON.stringify({ type: "reject", reason: "cooldown", seq,
+        retryAfterMs: SHOT_COOLDOWN_MS - sinceShot }));
+    this.lastShotAt[sess.token] = now;
     sess.lastSeq = seq;
     sess.lastBatchAt = now;
-    if (clicks === 0) return reject("rate-limit");
-    for (let i = 0; i < clicks; i++) sess.clicks.push(now);
+    const clicks = SHOT_CLICKS; // 一發固定傷害，count 不再放大
+    const night = this.metricNight(taipeiDate());
+    if (!night.players.includes(sess.token)) night.players.push(sess.token);
 
     const faction = sess.faction;
     const rec = this.players[sess.token];
@@ -800,6 +880,12 @@ export class WarRoom {
             to: COUNTIES[faction], by: sess.name, at: now });
         }
         this.settleInvite(sess, rec);
+      }
+      if (idx === focusTownAt(now) && rec) {
+        rec.contrib += 20; rec.nightly = (rec.nightly || 0) + 20;
+        rec.weekly = (rec.weekly || 0) + 20; rec.coins = (rec.coins || 0) + 30;
+        this.events.push({ kind: "focus-capture", idx, town: TOWNS[idx][0],
+          by: sess.name, to: COUNTIES[faction], at: now });
       }
       this.lossLog.push({ faction: from, idx, town: TOWNS[idx][0], by: sess.name, byCounty: COUNTIES[faction], at: now });
       if (this.lossLog.length > 200) this.lossLog.splice(0, this.lossLog.length - 200);
@@ -1091,8 +1177,32 @@ export class WarRoom {
     this.accrueScores();
     const tpe = new Date(Date.now() + 8 * 3600e3);
     const dateKey = tpe.toISOString().slice(0, 10);
-    const hour = tpe.getUTCHours();
-    if (hour < 22 && hour >= 20) return; // battle in progress
+    const mins = tpe.getUTCHours() * 60 + tpe.getUTCMinutes();
+    if (this.battleOverride !== true && mins >= BATTLE_START_MIN && mins < BATTLE_END_MIN)
+      return; // 主戰進行中不結算
+    // 21:45 封盤：存昨晚最終版圖＋冠軍/MVP/宣言金句（戰報館與圖卡用，一份即可）
+    const battleDate = mins < BATTLE_START_MIN
+      ? new Date(Date.now() + 8 * 3600e3 - 86400e3).toISOString().slice(0, 10) : dateKey;
+    if ((!this.lastNight || this.lastNight.date !== battleDate) &&
+        Object.values(this.players).some(r => (r.nightly || 0) > 0)) {
+      const rank = this.rankingOf(this.owner);
+      const mvpRec = Object.values(this.players)
+        .sort((a, b) => (b.nightly || 0) - (a.nightly || 0))[0];
+      const wall = Object.entries(this.declarations || {})
+        .filter(([, d]) => !d.hidden)
+        .map(([idx, d]) => ({ town: TOWNS[+idx][0], text: d.text, by: d.by }))
+        .slice(0, 12);
+      this.lastNight = { date: battleDate, champion: rank[0].county,
+        championTowns: rank[0].towns,
+        mvp: mvpRec && (mvpRec.nightly || 0) >= 10 ? mvpRec.name : null,
+        mvpTown: mvpRec ? TOWNS[mvpRec.home][0] : null,
+        owner: this.owner.slice(), ranking: rank.slice(0, 5),
+        declarations: wall, at: Date.now() };
+      this.declarationWall = wall;
+      this.events.push({ kind: "night-settled", date: battleDate,
+        champion: rank[0].county, at: Date.now() });
+      this.persist();
+    }
     this.resolveExpiredProposals(Date.now());
     // 每週小結算（週一台北時間切換，冪等：同一週只結一次）
     const wk = weekKey(Date.now());
@@ -1182,6 +1292,32 @@ export class WarRoom {
       changed = true;
     }
     if (changed) this.persist();
+  }
+
+  handleReserve(ws, sess) {
+    const state = this.reservationState(sess);
+    // token/IP 雙去重，每日重置，絕不灌假人數
+    if (!this.reservations.tokens.includes(sess.token) &&
+        !this.reservations.ips.includes(sess.ipHash)) {
+      this.reservations.tokens.push(sess.token);
+      this.reservations.ips.push(sess.ipHash);
+      this.persist();
+    }
+    ws.send(JSON.stringify({ type: "reserved",
+      count: this.reservations.tokens.length,
+      mine: this.reservations.tokens.includes(sess.token), date: state.date }));
+  }
+  handleCard(ws, sess, msg) {
+    const n = this.metricNight(taipeiDate());
+    if (msg.action === "share") {
+      n.shares++;
+      if (!n.shareUsers.includes(sess.token)) n.shareUsers.push(sess.token);
+    } else {
+      n.cards++;
+      if (!n.cardUsers.includes(sess.token)) n.cardUsers.push(sess.token);
+    }
+    this.persist();
+    ws.send(JSON.stringify({ type: "card-counted", action: msg.action || "make" }));
   }
 
   handleDeclare(ws, sess, msg) {

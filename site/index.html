@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
-<title>台灣鄉鎮領土戰｜每晚八點，守家鄉</title>
-<meta name="description" content="22縣市、368鄉鎮市區的即時領土戰。選你的家鄉，守住它，攻下接壤的敵區。每晚八點開戰，不用註冊。">
+<title>台灣鄉鎮領土戰｜每晚九點，守家鄉</title>
+<meta name="description" content="22縣市、368鄉鎮市區的即時領土戰。選你的家鄉，守住它，攻下接壤的敵區。每晚九點開戰，不用註冊。">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="styles.css">
@@ -37,7 +37,7 @@
   <div class="topclock">
     <strong id="clock">10:00</strong>
     <span class="event-chip" id="eventChip">攻擊加倍 60s後</span>
-    <span class="season-chip">試玩模式・正式版每晚 20:00–22:00 主戰場</span>
+    <span class="season-chip">試玩模式・正式版每晚 21:00–21:45 主戰場</span>
   </div>
 
   <!-- 右上：全台小地圖＋兩顆工具鈕 -->
@@ -68,11 +68,11 @@
       <span class="char-lv-badge" id="charLv">Lv1</span>
     </button>
     <div class="avatar-meta">
-      <p class="avatar-name"><strong id="charName">守護者</strong><span class="proto">試玩模式・每晚 20:00 開放真人會戰</span></p>
+      <p class="avatar-name"><strong id="charName">守護者</strong><span class="proto">試玩模式・每晚 21:00 開放真人會戰</span></p>
       <span class="homehp" aria-label="家鄉血量"><i id="homeHpFill"></i></span>
       <span class="expbar" aria-hidden="true"><i id="expFill"></i></span>
       <p class="avatar-stats">領地 <strong id="land">–</strong>・攻下 <strong id="caps">0</strong>・金幣 <strong id="coins">0</strong></p>
-      <p class="online-soon">真人會戰每晚 20:00–22:00</p>
+      <p class="online-soon">真人會戰每晚 21:00–21:45</p>
       <p class="online-soon" id="homeShieldLine"></p>
     </div>
   </div>
@@ -89,6 +89,7 @@
     </div>
   </section>
   <p class="msg" id="msg" role="status"></p>
+  <p class="phase-bar" id="phaseBar" hidden></p>
 
   <!-- 插旗宣言：攻下後留一句話，10 分鐘消失 -->
   <section class="declare-bar" id="declareBar" hidden aria-label="插旗宣言">
@@ -111,7 +112,7 @@
   <div class="guide" id="guide" hidden role="dialog" aria-label="怎麼玩">
     <div class="guide-card">
       <h2>守住你的家鄉！</h2>
-      <p class="guide-sell">每晚 20:00–22:00 開戰，不用 24 小時爆肝<br>不賣雙倍火力，公平拼手速</p>
+      <p class="guide-sell">每晚 21:00–21:45 開戰 45 分鐘，不用 24 小時爆肝<br>不賣雙倍火力，公平拼集結</p>
       <p class="guide-invite" id="guideInvite" hidden></p>
       <ol class="guide-steps">
         <li><div><strong>你是<span id="guideCounty">高雄市</span>的守護者</strong><span>家鄉是<span id="guideHome">鳳山區</span>，地圖上閃紅框的是敵人</span></div></li>
@@ -271,13 +272,14 @@
       <li>沒真人守的縣市由守軍自動回補（只防守不主動擴張）：你打哪裡，哪裡的守軍才回血增援；守軍回血比你攻擊慢，連打一定打得下來。連線時敵方縣市可能有真人在守。</li>
       <li>守家鄉、搶回故土有 1.5 倍。離島靠渡輪航線接壤，地圖上虛線就是航線。</li>
       <li>預設只看你的戰區：我方領地和周邊敵區，其他縣市先霧化不干擾。想看全台混戰，點右上「看全台戰況」，再點「回我的戰區」回來。手指拖曳移動地圖、雙指縮放。</li>
-      <li>這一局 10 分鐘，時間到看誰的鄉鎮最多。正式版每晚八點開戰、一季一個月累積、每週小結算；不課金加倍，輸贏靠人多和手速。</li>
+      <li>這一局 10 分鐘，時間到看誰的鄉鎮最多。正式版每晚九點開戰、一季一個月累積、每週小結算；不課金加倍，輸贏靠人多和手速。</li>
       <li>戰況播報是系統戰報和真人喊話求援，不是聊天室。連上伺服器後，左下顯示真實在線人數（同鄉／同縣市／全台）；連不上就不顯示人數，絕不填假數字。左上兵力條是雙方守軍血量，不是人數。</li>
       <li>家鄉被攻陷別慌：任務會自動切成「搶回家鄉」，打家鄉傷害 1.5 倍，搶回有獎勵。領地全丟變流亡軍團，可從家鄉周邊反攻，傷害 3 倍。</li>
       <li>喊話支援：把求援文分享給鄉親，遊戲內我方軍團也會集結，20 秒攻擊提升、邊境補血，冷卻 60 秒（成功邀請 3 位朋友，冷卻縮短為 40 秒）。</li>
       <li>邀請福利：聯盟頁「邀請」產生專屬連結，朋友完成第一場，雙方各得金幣、補血包、加倍卡；邀 1 人得稱號「招募者」、5 人名字金框、10 人主城旗幟升級。福利只給面子與方便，不給攻擊力、不灌貢獻；招募榜跟貢獻榜分開。邀請人數與獎勵由伺服器結算，離線時先本地顯示、連上後以伺服器為準。</li>
       <li>平衡規則：守軍被久打會疲勞（回補變慢）；領地越多的縣市邊境守軍越薄；領地越少攻擊越痛（弱勢加成、瀕臨亡國奪回自家縣市 3 倍、亡國 3 倍）；對方領地超過 60 區你打它 1.5 倍，自己領地超過 80 區擴張傷害 ×0.7，平衡倍率封頂 4.5 倍，觸發原因會寫在目標卡；剛易主有 30 秒保護期（保護中打不回來，目標卡會顯示剩餘秒數）；你不在操作時家鄉有離線護盾，不會被偷家。</li>
-      <li>正式版每晚 20:00–22:00 是主戰場，非開戰時段傷害降低；現在是試玩模式，傷害正常不擋你玩。</li>
+      <li>主戰每晚 21:00–21:45：21:00 開局搶地、21:20 焦點事件（交通樞紐鄉鎮）、21:35 決戰、21:45 封盤結算。非主戰時段是白天戰報館＋試玩沙盒，試玩不改正式版圖。</li>
+      <li>冷卻重擊：每 2 秒充能一發，點主鈕或敵區發射，不用無腦連點；伺服器驗冷卻，腳本連送會被擋。</li>
       <li>不用 GPS 定位：選家鄉就是選陣營，本季鎖定不能換，你人在外地出差照樣為家鄉打，貢獻全算家鄉縣市。換家鄉要等換季；本季硬換貢獻清零且不能再換。</li>
       <li>攻擊範圍公平：只能打跟我方領地接壤的敵區，戰線推到哪打到哪，不能空降遠方亂打；聯盟版可支援盟友戰區，貢獻算自己縣市、領地歸盟友。</li>
       <li>計分看「區・時」：每 10 分鐘把各縣市領地數累積進週/季分數，守得久比最後一秒搶得多重要。</li>
@@ -294,17 +296,48 @@
   <section class="tabpage" id="page-shop" hidden aria-label="商店"></section>
 </main>
 
+<!-- 白天戰報館：非主戰時段預設畫面 -->
+<section class="hall" id="hall" hidden aria-label="白天戰報館">
+  <div class="hall-card">
+    <p class="hall-kicker">白天戰報館</p>
+    <h2 id="hallTitle">今晚九點，守家鄉</h2>
+    <p class="hall-sub" id="hallSub">主戰每晚 21:00–21:45，45 分鐘定勝負。</p>
+    <p class="hall-countdown" id="hallCountdown"></p>
+    <canvas id="hallMap" width="640" height="760" aria-label="昨晚最終版圖"></canvas>
+    <p class="hall-empty" id="hallEmpty">昨晚還沒開戰紀錄，今晚 21:00 是第一場——版圖會在封盤後出現在這裡。</p>
+    <div class="hall-wall" id="hallWall"></div>
+    <p class="hall-reserve" id="hallReserve">今晚集火預約：連上伺服器後顯示真實人數</p>
+    <div class="hall-actions">
+      <button type="button" id="hallReserveBtn" class="hall-primary">預約今晚集火</button>
+      <button type="button" id="hallCopyBtn">複製 Threads 揪人文</button>
+      <button type="button" id="hallCardBtn">產生戰報圖卡</button>
+      <button type="button" id="hallTrialBtn">先試玩沙盒（不計正式版圖）</button>
+    </div>
+    <div class="hall-cardbox" id="hallCardBox" hidden>
+      <img id="hallCardImg" alt="結算戰報圖卡預覽">
+      <div class="hall-actions">
+        <button type="button" id="hallCardSave" class="hall-primary">存圖</button>
+        <button type="button" id="hallCardShare">分享圖卡</button>
+      </div>
+    </div>
+    <p class="hall-metrics" id="hallMetrics"></p>
+  </div>
+</section>
+
 <nav class="tabbar" aria-label="主分頁">
   <div class="tabbar-char" aria-label="角色摘要">
     <strong id="sideCharName">守護者</strong>
     <span id="sideCharLine">領地 38・攻下 0・金幣 0</span>
-    <span class="side-note">每晚八點開戰・守家鄉</span>
+    <span class="side-note">每晚九點開戰・守家鄉</span>
   </div>
   <button type="button" data-tab="battle" class="on" aria-current="page"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20 L20 4 M14 4h6v6 M4 14v6h6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>戰場</button>
-  <button type="button" data-tab="legion"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18 M12 4l7 3-7 3" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>軍團</button>
-  <button type="button" data-tab="gov"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 21V8l8-5 8 5v13 M9 21v-6h6v6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>治理</button>
-  <button type="button" data-tab="ally"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="8" r="3.2" fill="none" stroke="currentColor" stroke-width="2.2"/><circle cx="16" cy="8" r="3.2" fill="none" stroke="currentColor" stroke-width="2.2"/><path d="M3 20c0-3 2.2-5 5-5s5 2 5 5 M11 20c0-3 2.2-5 5-5s5 2 5 5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>聯盟</button>
-  <button type="button" data-tab="shop"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16l-1.5 9h-13z M7 7a5 5 0 0 1 10 0" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>商店</button>
+  <button type="button" id="moreBtn" aria-haspopup="true" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16 M4 12h16 M4 17h16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>更多</button>
+  <div class="more-menu" id="moreMenu" hidden>
+    <button type="button" data-tab="legion"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18 M12 4l7 3-7 3" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>軍團</button>
+    <button type="button" data-tab="gov"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 21V8l8-5 8 5v13 M9 21v-6h6v6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>治理</button>
+    <button type="button" data-tab="ally"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="8" r="3.2" fill="none" stroke="currentColor" stroke-width="2.2"/><circle cx="16" cy="8" r="3.2" fill="none" stroke="currentColor" stroke-width="2.2"/><path d="M3 20c0-3 2.2-5 5-5s5 2 5 5 M11 20c0-3 2.2-5 5-5s5 2 5 5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>聯盟</button>
+    <button type="button" data-tab="shop"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16l-1.5 9h-13z M7 7a5 5 0 0 1 10 0" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>商店</button>
+  </div>
 </nav>
 
 <script src="data.js"></script>

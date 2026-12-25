@@ -5,7 +5,7 @@ import fs from "node:fs";
 const src = fs.readFileSync(new URL("./worker-src.js", import.meta.url), "utf8")
   .replace("__MAP_DATA__", fs.readFileSync(new URL("./map-data.json", import.meta.url), "utf8"));
 fs.writeFileSync("/tmp/worker-test.mjs", src);
-const { WarRoom, balanceMult, isCleanText } = await import("/tmp/worker-test.mjs");
+const { WarRoom, balanceMult, isCleanText, battlePhaseAt, focusTownAt } = await import("/tmp/worker-test.mjs");
 
 let assertCount = 0;
 function ok(cond, label) {
@@ -25,6 +25,7 @@ function makeRoom(saved) {
     acceptWebSocket() {},
   };
   const room = new WarRoom(state, {});
+  room.battleOverride = true; // harness 視為主戰時段
   room._store = store;
   return room;
 }
@@ -49,7 +50,10 @@ async function connect(room, token, home, name, extra = "") {
   }
   return ws;
 }
-const send = (room, ws, msg) => room.webSocketMessage(ws, JSON.stringify(msg));
+const send = (room, ws, msg) => {
+  if (msg.type === "hit" && !msg.keepCooldown && room.lastShotAt) room.lastShotAt = {};
+  return room.webSocketMessage(ws, JSON.stringify(msg));
+};
 const last = (ws, type) => [...ws.msgs].reverse().find(m => m.type === type);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
@@ -385,3 +389,75 @@ console.log("BALANCE ASSERTS DONE", process.exitCode ? "WITH FAILURES" : "ALL PA
   ok(!room.liveDeclarations().some(d => d.idx === 185), "宣言10分鐘過期消失");
 }
 console.log("SCORE+DECLARATION ASSERTS DONE", process.exitCode ? "WITH FAILURES" : "ALL PASS");
+
+// --- 13. 主戰時段/三幕/焦點/冷卻重擊/預約去重/封盤戰報 ---
+{
+  const tpe = (h, m) => Date.UTC(2026, 11, 25, h - 8, m);
+  ok(battlePhaseAt(tpe(20, 59)) === "hall" && battlePhaseAt(tpe(21, 0)) === "opening" &&
+     battlePhaseAt(tpe(21, 20)) === "focus" && battlePhaseAt(tpe(21, 35)) === "decisive" &&
+     battlePhaseAt(tpe(21, 45)) === "hall", "三幕時段 21:00開局/21:20焦點/21:35決戰/21:45封盤");
+  ok([291, 323, 355].includes(focusTownAt(tpe(21, 22))), "焦點鄉鎮為中正/烏日/左營之一");
+  ok(focusTownAt(tpe(21, 10)) === -1, "開局幕無焦點");
+  // off-hours reject
+  const room = makeRoom(); room.battleOverride = false; await room.load();
+  const ws = await connect(room, "off1", 185, "白天甲");
+  await send(room, ws, { type: "hit", seq: 1, idx: 186, count: 1 });
+  ok(last(ws, "reject")?.reason === "off-hours", "非主戰時段攻擊被擋(不偷改版圖)");
+  // cooldown: script spam blocked, normal after 2s ok
+  const r2 = makeRoom(); await r2.load();
+  const w2 = await connect(r2, "cd1", 185, "冷卻甲");
+  r2.players.cd1.troops = 0; r2.hp[117] = 100; // 屏東市(非故土)
+  await send(r2, w2, { type: "hit", seq: 1, idx: 117, count: 32, keepCooldown: true });
+  const hpAfterShot = r2.hp[117];
+  ok(hpAfterShot < 100 && hpAfterShot > 0, `一發重擊傷害同量級 hp=${hpAfterShot.toFixed(1)}`);
+  await send(r2, w2, { type: "hit", seq: 2, idx: 117, count: 32, keepCooldown: true });
+  ok(last(w2, "reject")?.reason === "cooldown" && r2.hp[117] === hpAfterShot,
+    "腳本連送被冷卻擋下(count放大無效)");
+  r2.lastShotAt.cd1 = Date.now() - 2100;
+  await send(r2, w2, { type: "hit", seq: 3, idx: 117, count: 1, keepCooldown: true });
+  ok(r2.owner[117] === 7, "冷卻後正常發射並攻下");
+  // reservations dedup token+ip, daily reset
+  const r3 = makeRoom(); await r3.load();
+  const wa = await connect(r3, "res1", 185, "預約甲");
+  await send(r3, wa, { type: "reserve" });
+  await send(r3, wa, { type: "reserve" });
+  ok(last(wa, "reserved")?.count === 1, "預約同一token去重");
+  const wb = await connect(r3, "res2", 185, "預約乙");
+  r3.sessions.get(wb).ipHash = r3.sessions.get(wa).ipHash;
+  await send(r3, wb, { type: "reserve" });
+  ok(last(wb, "reserved")?.count === 1, "預約同IP去重");
+  r3.reservations.date = "2000-01-01";
+  ok(r3.reservationState(null).count === 0, "預約每日重置");
+  // metrics + lastNight settle snapshot
+  await send(r3, wa, { type: "card", action: "make" });
+  await send(r3, wa, { type: "card", action: "share" });
+  const sum = r3.metricsSummary();
+  ok(sum.length >= 1 && sum[sum.length-1].cards === 1 && sum[sum.length-1].shares === 1,
+    "匿名計數:圖卡/分享聚合");
+  r3.players.res1.nightly = 50;
+  r3.settleNightly();
+  ok(r3.lastNight && r3.lastNight.owner.length === 368 && r3.lastNight.champion,
+    "封盤存昨晚最終版圖+冠軍");
+  const snap = r3.snapshotFor({ token: "res1", faction: 7, home: 185, name: "甲", spectator: false, ipHash: "x" });
+  ok(snap.battle && snap.lastNight && snap.reservations && Array.isArray(snap.metrics),
+    "snapshot帶主戰/戰報/預約/計數");
+}
+console.log("BATTLE ASSERTS DONE", process.exitCode ? "WITH FAILURES" : "ALL PASS");
+
+// --- 14. 觀戰席上限實測（harness 模擬滿房） ---
+{
+  const room = makeRoom(); await room.load();
+  room.weatherOverride = { at: Date.now(), byCounty: {} };
+  for (let i = 0; i < 200; i++)
+    room.sessions.set(fakeWs(), { token: "p" + i, spectator: false, ipHash: "ip" + i, faction: 7, home: 185 });
+  for (let i = 0; i < 200; i++)
+    room.sessions.set(fakeWs(), { token: "s" + i, spectator: true, ipHash: "sip" + i, faction: 7, home: 185 });
+  const resp = await room.fetch(new Request(
+    "https://x/ws?token=newcomer&home=185&name=新人&iph=newip",
+    { headers: { Upgrade: "websocket" } }));
+  ok(resp.status === 503, `遊玩200+觀戰200滿房回503 status=${resp.status}`);
+  const snapResp = await room.fetch(new Request("https://x/snapshot"));
+  const snapJson = await snapResp.json();
+  ok(snapResp.status === 200 && snapJson.owner.length === 368, "觀戰snapshot可讀(邊緣快取10秒)");
+}
+console.log("SPECTATOR ASSERTS DONE", process.exitCode ? "WITH FAILURES" : "ALL PASS");

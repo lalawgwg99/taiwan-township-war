@@ -908,13 +908,18 @@ function renderPanel() {
     const act = $("act");
     act.classList.toggle("heal", !over && own === player);
     if (over) { act.disabled = true; act.textContent = "結算"; }
-    else if (own === player) { act.disabled = false; act.textContent = "補強"; }
+    else if (own === player) {
+      const wait = shotReadyIn();
+      act.disabled = wait > 0;
+      act.textContent = wait > 0 ? `充能 ${(wait / 1000).toFixed(1)}s` : "補強";
+    }
     else if (isMyAttackable(selected) && protectionLeft(selected) > 0) {
       act.disabled = true;
       act.textContent = `保護中 ${protectionLeft(selected)}s`;
     } else if (isMyAttackable(selected)) {
-      act.disabled = false;
-      act.textContent = combo >= 5 ? `攻擊 x${combo}` : "攻擊";
+      const wait = shotReadyIn();
+      act.disabled = wait > 0;
+      act.textContent = wait > 0 ? `充能 ${(wait / 1000).toFixed(1)}s` : "重擊";
     } else { act.disabled = true; act.textContent = "打不到"; }
     act.title = own === player
       ? `幫${t.county}${t.name}補強，按住連按`
@@ -987,23 +992,29 @@ $("soundBtn").onclick = () => {
   if (soundOn) beep(660, .12, "triangle");
 };
 
+let lastShotMs = 0;
+const SHOT_COOLDOWN_MS = 2000;
+function shotReadyIn() {
+  return Math.max(0, SHOT_COOLDOWN_MS - (performance.now() - lastShotMs));
+}
 function playerHit() {
   if (over || selected < 0) return;
+  if (shotReadyIn() > 0) return; // 冷卻重擊：2 秒一發（伺服器也驗）
   if (state.owner[selected] !== player && protectionLeft(selected) > 0) {
     say(`${TOWNS[selected].name}剛易主，保護中還剩 ${protectionLeft(selected)} 秒，先打別區。`);
     return;
   }
   lastActionAt = elapsed;
   const now = performance.now();
-  if (now - lastHitAt < 125) return; // 每秒最多算 8 下，跟正式版同規則
+  lastShotMs = now;
   lastHitAt = now;
-  combo = now - lastComboAt < 1400 ? combo + 1 : 1;
-  lastComboAt = now;
+  combo = 0;
   state.clicks++;
   maybeUnlockTabs();
   const frenzy = elapsed < frenzyUntil;
   const bal = state.owner[selected] !== player ? balanceMultFor(selected) : { mult: 1 };
-  const dmg = Math.round((12 + (char.lv - 1) * 2 + (combo >= 8 ? 3 : 0)) * (frenzy ? 2 : 1) *
+  // 一發重擊 = 舊版 6 下傷害，攻下一區時間同量級
+  const dmg = Math.round((12 + (char.lv - 1) * 2) * 6 * (frenzy ? 2 : 1) *
     (elapsed < rallyUntil ? 1.5 : 1));
   const from = sourceTown(player, selected);
   const before = state.hp[selected];
@@ -1045,7 +1056,7 @@ $("act").addEventListener("pointerdown", e => {
   try { $("act").setPointerCapture(e.pointerId); } catch (err) { /* older browsers */ }
   playerHit();
   clearInterval(holdTimer);
-  holdTimer = setInterval(playerHit, 130);
+  holdTimer = setInterval(playerHit, 250); // 按住也只會在充能完成時發射
 });
 ["pointerup", "pointercancel"].forEach(ev =>
   $("act").addEventListener(ev, () => clearInterval(holdTimer)));
@@ -1205,7 +1216,7 @@ function tick() {
     const myRank = rank.findIndex(r => r.county === player) + 1;
     feed(`結算：冠軍${rank[0].name}，我方第 ${myRank} 名。`, "good", "系統");
     splash(`結算第 ${myRank} 名`);
-    say(`結算：冠軍是${rank[0].name}（${rank[0].towns} 區），我方${COUNTIES[player].name}第 ${myRank} 名。正式版每晚八點開戰、一季一個月累積，今晚輸了明晚討回來。`);
+    say(`結算：冠軍是${rank[0].name}（${rank[0].towns} 區），我方${COUNTIES[player].name}第 ${myRank} 名。正式版每晚九點開戰、一季一個月累積，今晚輸了明晚討回來。`);
   }
   renderPanel();
 }
@@ -1252,6 +1263,11 @@ function applyTabLock() {
     b.classList.toggle("locked", locked);
     b.setAttribute("aria-disabled", String(locked));
   });
+  const more = $("moreBtn");
+  if (more) {
+    more.classList.toggle("locked", !tabsUnlocked);
+    more.setAttribute("aria-disabled", String(!tabsUnlocked));
+  }
 }
 function maybeUnlockTabs() {
   if (tabsUnlocked) return;
@@ -1281,7 +1297,20 @@ function switchTab(tab) {
   const page = TAB_PAGES[tab] && $(TAB_PAGES[tab]);
   if (page) page.scrollTop = 0;
 }
-document.querySelectorAll(".tabbar button").forEach(b => b.onclick = () => switchTab(b.dataset.tab));
+document.querySelectorAll(".tabbar button[data-tab]").forEach(b => b.onclick = () => {
+  $("moreMenu").hidden = true;
+  $("moreBtn").setAttribute("aria-expanded", "false");
+  switchTab(b.dataset.tab);
+});
+$("moreBtn").onclick = () => {
+  if (!tabsUnlocked) {
+    say("先專心打：打滿 10 下或玩 30 秒，軍團/治理/聯盟/商店就解鎖。");
+    return;
+  }
+  const menu = $("moreMenu");
+  menu.hidden = !menu.hidden;
+  $("moreBtn").setAttribute("aria-expanded", String(!menu.hidden));
+};
 applyTabLock();
 // 桌機側邊欄角色摘要同步：與左下角色簇共用同一份 state，renderPanel
 // 每次異動都呼叫（初始 render 也算），不再出現「領地 –」。
@@ -1316,7 +1345,7 @@ $("share").onclick = async () => {
   const mine = state ? state.owner.filter(o => o === player).length : 0;
   const home = TOWNS[homeIdx];
   const hpPct = Math.max(0, Math.round(state.hp[homeIdx]));
-  const txt = `${home.name}告急！剩 ${hpPct}% 血，我們${home.county}還有 ${mine} 個鄉鎮，今晚八點開戰，${home.county}人快來救——點開就能玩，不用註冊：${inviteLink()}`;
+  const txt = `${home.name}告急！剩 ${hpPct}% 血，我們${home.county}還有 ${mine} 個鄉鎮，今晚九點開戰，${home.county}人快來救——點開就能玩，不用註冊：${inviteLink()}`;
   try {
     await navigator.clipboard.writeText(txt);
     say("求援文已複製（含專屬邀請連結），貼到 Threads 或 LINE 就能拉人。");
@@ -1403,7 +1432,7 @@ function inviteLink() {
 }
 function inviteText() {
   const home = TOWNS[homeIdx];
-  return `我在守${home.name}，今晚八點開戰，點進來跟我同隊守${COUNTIES[player].name}——不用註冊，完成第一場我們各得金幣、補血包和加倍卡：${inviteLink()}`;
+  return `我在守${home.name}，今晚九點開戰，點進來跟我同隊守${COUNTIES[player].name}——不用註冊，完成第一場我們各得金幣、補血包和加倍卡：${inviteLink()}`;
 }
 function clearPendingInvite() {
   pendingInvite = null;
@@ -1724,7 +1753,7 @@ function showDeclareBar(idx) {
   const home = TOWNS[homeIdx];
   $("declareTitle").textContent =
     `攻下${TOWNS[idx].name}！留一句插旗宣言（15 字內，10 分鐘消失）`;
-  const presets = [`${home.name}人來了`, `守住${home.name}`, "今晚八點見", "鄉親集結，守家鄉"];
+  const presets = [`${home.name}人來了`, `守住${home.name}`, "今晚九點見", "鄉親集結，守家鄉"];
   $("declarePresets").innerHTML = "";
   presets.forEach(txt => {
     const b = document.createElement("button");
@@ -2000,6 +2029,162 @@ $("guideStart").onclick = () => {
 
 // Open straight into the war: no dead map waiting for a start button.
 homeIdx = defaultHome; player = TOWNS[homeIdx].c;
+// ---------- 白天戰報館＋封盤圖卡＋主戰階段 ----------
+function taipeiMins() {
+  const t = new Date(Date.now() + 8 * 3600e3);
+  return t.getUTCHours() * 60 + t.getUTCMinutes();
+}
+function localPhase() {
+  const q = new URLSearchParams(location.search).get("preview");
+  if (q === "hall") return "hall";
+  if (q === "battle") return "opening";
+  if (window.TTW_BATTLE && window.TTW_BATTLE.phase) return window.TTW_BATTLE.phase;
+  const m = taipeiMins();
+  if (m < 1260 || m >= 1305) return "hall";
+  if (m < 1280) return "opening";
+  if (m < 1295) return "focus";
+  return "decisive";
+}
+function drawOwnerMap(canvas, owner) {
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#101a29"; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  const xs = TOWNS.map(t => t.x), ys = TOWNS.map(t => t.y);
+  const minX = Math.min(...xs), maxX = Math.max(...xs);
+  const minY = Math.min(...ys), maxY = Math.max(...ys);
+  const sx = canvas.width / (maxX - minX), sy = canvas.height / (maxY - minY);
+  const s = Math.min(sx, sy) * 0.92;
+  const ox = (canvas.width - (maxX - minX) * s) / 2, oy = (canvas.height - (maxY - minY) * s) / 2;
+  TOWNS.forEach((t, i) => {
+    ctx.fillStyle = COUNTIES[owner ? owner[i] : t.c].color;
+    ctx.beginPath();
+    ctx.arc(ox + (t.x - minX) * s, oy + (t.y - minY) * s, Math.max(5, s * 12), 0, 7);
+    ctx.fill();
+  });
+}
+function renderHall() {
+  const phase = localPhase();
+  const trial = sessionStorage.getItem("ttw-trial") === "1";
+  const show = phase === "hall" && !trial;
+  $("hall").hidden = !show;
+  const bar = $("phaseBar");
+  if (phase !== "hall") {
+    const focus = window.TTW_BATTLE && window.TTW_BATTLE.focusTown;
+    bar.hidden = false;
+    bar.textContent = phase === "opening" ? "第一幕・開局搶地（21:20 焦點事件）"
+      : phase === "focus" ? `第二幕・焦點事件：集火${focus || "交通樞紐"}！攻下額外獎勵`
+      : "第三幕・決戰（21:45 封盤）";
+  } else bar.hidden = true;
+  if (!show) return;
+  const last = window.TTW_LASTNIGHT;
+  if (last && last.owner) {
+    $("hallTitle").textContent = `昨晚冠軍：${last.champion}`;
+    $("hallSub").textContent =
+      `${last.date} 封盤版圖，${last.champion}拿下 ${last.championTowns} 區` +
+      (last.mvp ? `；MVP ${last.mvp}（${last.mvpTown}）` : "") + "。今晚九點討回來。";
+    $("hallEmpty").hidden = true;
+    drawOwnerMap($("hallMap"), last.owner);
+  } else {
+    $("hallEmpty").hidden = false;
+    drawOwnerMap($("hallMap"), null);
+  }
+  const wall = window.TTW_DECL_WALL || (last && last.declarations) || [];
+  $("hallWall").innerHTML = wall.length
+    ? wall.map(d => `<span>${d.town}「${d.text}」— ${d.by}</span>`).join("")
+    : "<span>宣言牆還空著，今晚攻下敵區插第一支旗</span>";
+  const res = window.TTW_RESERVATIONS;
+  $("hallReserve").textContent = res
+    ? `今晚集火預約：${res.count} 人${res.mine ? "（你已預約）" : ""}`
+    : "今晚集火預約：連上伺服器後顯示真實人數";
+  const metrics = window.TTW_METRICS || [];
+  $("hallMetrics").textContent = metrics.length
+    ? "驗證計數（匿名聚合）：" + metrics.map(m =>
+      `${m.date} 參戰 ${m.players} 人・圖卡 ${m.cards}・分享 ${m.shares}` +
+      (m.returnRate === null ? "" : `・次晚回訪 ${m.returnRate}%`)).join("；")
+    : "";
+  const m = taipeiMins();
+  const wait = m < 1260 ? 1260 - m : 1260 + 1440 - m;
+  $("hallCountdown").textContent =
+    `距離今晚 21:00 開戰還有 ${Math.floor(wait / 60)} 小時 ${wait % 60} 分`;
+}
+window.renderHall = renderHall;
+setInterval(renderHall, 30000);
+$("hallTrialBtn").onclick = () => {
+  sessionStorage.setItem("ttw-trial", "1");
+  renderHall();
+  say("試玩沙盒：隨便打，不計正式版圖。主戰每晚 21:00–21:45。");
+};
+$("hallReserveBtn").onclick = () => {
+  if (window.TTW_NET && window.TTW_NET.connected && window.TTW_NET.reserve)
+    window.TTW_NET.reserve();
+  else say("連不上伺服器，預約沒送出——不灌假人數，連上再按一次。");
+};
+$("hallCopyBtn").onclick = async () => {
+  const home = TOWNS[homeIdx];
+  const res = window.TTW_RESERVATIONS;
+  const txt = `今晚九點開戰！${home.county}${home.name}需要鄉親集結守家鄉` +
+    (res && res.count ? `，已有 ${res.count} 人預約` : "") +
+    `——45 分鐘定勝負，點開就能玩，不用註冊：${inviteLink()}`;
+  try {
+    await navigator.clipboard.writeText(txt);
+    say("揪人文已複製，貼到 Threads 拉鄉親。");
+  } catch (e) { say(txt); }
+};
+// 封盤戰報圖卡 1080x1350，canvas 程式繪字不亂碼
+let cardBlob = null;
+function makeWarCard() {
+  const last = window.TTW_LASTNIGHT;
+  const canvas = document.createElement("canvas");
+  canvas.width = 1080; canvas.height = 1350;
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#101a29"; ctx.fillRect(0, 0, 1080, 1350);
+  ctx.fillStyle = "#e0b354"; ctx.font = "900 44px sans-serif";
+  ctx.fillText("台灣鄉鎮領土戰・封盤戰報", 64, 96);
+  ctx.fillStyle = "#f4ead2"; ctx.font = "900 84px sans-serif";
+  ctx.fillText(last ? `冠軍 ${last.champion}` : "今晚九點開戰", 64, 200);
+  ctx.font = "700 40px sans-serif"; ctx.fillStyle = "#c8d4e2";
+  ctx.fillText(last ? `${last.date}・${last.championTowns} 區` +
+    (last.mvp ? `・MVP ${last.mvp}（${last.mvpTown}）` : "") : "21:00–21:45・45 分鐘定勝負", 64, 262);
+  const map = document.createElement("canvas");
+  map.width = 952; map.height = 760;
+  drawOwnerMap(map, last ? last.owner : null);
+  ctx.drawImage(map, 64, 300);
+  const quote = (window.TTW_DECL_WALL || (last && last.declarations) || [])[0];
+  ctx.fillStyle = "#e0b354"; ctx.font = "900 46px sans-serif";
+  ctx.fillText(quote ? `「${quote.text}」— ${quote.by}・${quote.town}` : "守住你的家鄉！", 64, 1150);
+  ctx.fillStyle = "#f4ead2"; ctx.font = "700 38px sans-serif";
+  ctx.fillText("每晚 21:00–21:45 開戰・不用註冊", 64, 1230);
+  ctx.font = "600 32px sans-serif"; ctx.fillStyle = "#8fa3ba";
+  ctx.fillText("taiwan-township-war.pages.dev", 64, 1290);
+  return canvas;
+}
+$("hallCardBtn").onclick = () => {
+  const canvas = makeWarCard();
+  canvas.toBlob(blob => {
+    cardBlob = blob;
+    $("hallCardImg").src = URL.createObjectURL(blob);
+    $("hallCardBox").hidden = false;
+    if (window.TTW_NET && window.TTW_NET.card) window.TTW_NET.card("make");
+  }, "image/png");
+};
+$("hallCardSave").onclick = () => {
+  if (!cardBlob) return;
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(cardBlob);
+  a.download = "township-war-report.png";
+  a.click();
+};
+$("hallCardShare").onclick = async () => {
+  if (!cardBlob) return;
+  const file = new File([cardBlob], "township-war-report.png", { type: "image/png" });
+  try {
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      await navigator.share({ files: [file], text: "今晚九點開戰，守家鄉！" });
+      if (window.TTW_NET && window.TTW_NET.card) window.TTW_NET.card("share");
+    } else $("hallCardSave").click();
+  } catch (e) { /* user cancelled */ }
+};
+
 state = GameCore.createState(TOWNS);
 start();
+renderHall();
 { const r = svg.getBoundingClientRect(); lastMapSize = { w: r.width, h: r.height }; }

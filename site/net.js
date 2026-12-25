@@ -41,19 +41,19 @@
       const on = document.querySelector(".online-soon");
       if (on) on.textContent = "真人在線：重連中（不顯示假人數）";
     } else if (everConnected) {
-      setLabel("試玩模式・每晚 20:00 開放真人會戰");
+      setLabel("試玩模式・每晚 21:00 開放真人會戰");
       const on = document.querySelector(".online-soon");
-      if (on) on.textContent = "真人會戰每晚 20:00–22:00";
+      if (on) on.textContent = "真人會戰每晚 21:00–21:45";
     } else {
-      setLabel("試玩模式・每晚 20:00 開放真人會戰");
+      setLabel("試玩模式・每晚 21:00 開放真人會戰");
       const on = document.querySelector(".online-soon");
-      if (on) on.textContent = "真人會戰每晚 20:00–22:00";
+      if (on) on.textContent = "真人會戰每晚 21:00–21:45";
     }
     document.querySelectorAll("[data-net-note]").forEach(el => {
       el.textContent = mode === "offline"
         ? (everConnected
           ? "連線不穩，你點的先記在手機上（最多 64 下、10 分鐘內有效），恢復後自動送出；重連前先單人練習。"
-          : "現在是試玩模式：先單人練習（電腦只防守不主動攻擊），真人會戰每晚 20:00–22:00 主戰場。連上伺服器後在線人數顯示真實數字。")
+          : "現在是試玩模式：先單人練習（電腦只防守不主動攻擊），真人會戰每晚 21:00–21:45 主戰場。連上伺服器後在線人數顯示真實數字。")
         : "連線版小規模測試中：現在是真人對戰，在線人數是伺服器真實數字；連不上會退回試玩模式並明示。";
     });
   }
@@ -97,6 +97,12 @@
         setOnline(m.online);
         if (m.scores) window.TTW_SCORES = m.scores;
         if (m.declarations) window.TTW_DECLARATIONS = m.declarations;
+        if (m.battle) window.TTW_BATTLE = m.battle;
+        if (m.lastNight) window.TTW_LASTNIGHT = m.lastNight;
+        if (m.declarationWall) window.TTW_DECL_WALL = m.declarationWall;
+        if (m.reservations) window.TTW_RESERVATIONS = m.reservations;
+        if (m.metrics) window.TTW_METRICS = m.metrics;
+        if (window.renderHall) window.renderHall();
         if (spectator) { pending = {}; saveQueue(); }
         else if (Object.keys(pending).length) {
           feed("連線恢復，剛才記在手機上的攻擊正在自動送出。", "good", "系統");
@@ -151,6 +157,8 @@
           else if (ev.kind === "invite-settled") feed(`${ev.inviter}邀請的朋友完成第一場，雙方獎勵到帳。`, "good", "招募");
           else if (ev.kind === "declaration") feed(`${ev.by}在${ev.town}插旗：「${ev.text}」`, "info", "宣言");
           else if (ev.kind === "declaration-hidden") feed(`${ev.town}的宣言被檢舉隱藏了。`, "info", "宣言");
+          else if (ev.kind === "focus-capture") feed(`焦點事件：${ev.to}的${ev.by}攻下${ev.town}！`, "good", "焦點");
+          else if (ev.kind === "night-settled") feed(`封盤結算：今晚冠軍${ev.champion}，戰報已出。`, "good", "結算");
         });
         if (m.countyPanel) renderGov(m.countyPanel);
         if (m.ally) renderAlly(m.ally);
@@ -176,9 +184,15 @@
       } else if (m.type === "ally-proposed" || m.type === "ally-voted") {
         if (m.ally) renderAlly(m.ally);
         if (typeof say === "function") say(m.type === "ally-proposed" ? "提案送出，雙方投票期間停火。" : "投票完成，票數即時公開。");
-      } else if (m.type === "reject" && ["ally","ceasefire","abandon-cooldown","core-town","no-battle-record","proposal-pending","ally-too-young","rank-too-low","same-ip-vote","typhoon-ceasefire","bad-words","not-your-town","bad-declaration"].includes(m.reason)) {
+      } else if (m.type === "reserved") {
+        window.TTW_RESERVATIONS = { count: m.count, mine: m.mine, date: m.date };
+        if (window.renderHall) window.renderHall();
+        say(`預約好了，今晚已有 ${m.count} 人集火。`);
+      } else if (m.type === "reject" && ["ally","ceasefire","abandon-cooldown","core-town","no-battle-record","proposal-pending","ally-too-young","rank-too-low","same-ip-vote","typhoon-ceasefire","bad-words","not-your-town","bad-declaration","off-hours","cooldown"].includes(m.reason)) {
         const notes = { ally: "那是盟友的領地，系統擋下不能打。", ceasefire: "雙方停火中（投票/緩衝期），不能打。",
           "bad-words": "這句不能用：罵人、政治、歧視、網址、電話都不行。",
+          "off-hours": "現在非主戰時段，正式版圖不動；試玩沙盒隨便打，主戰 21:00–21:45。",
+          "cooldown": "重擊充能中，2 秒一發。",
           "not-your-town": "要先攻下這個鄉鎮才能插旗。", "bad-declaration": "宣言要 1 到 15 個字。",
           "typhoon-ceasefire": "該縣市陣風達颱風級，停戰保護中，領地不會掉。",
           "abandon-cooldown": "剛放棄的鄉鎮冷卻中，1 小時內不能重攻。", "core-town": "核心區不能放棄，只能放邊境或飛地。",
@@ -204,19 +218,18 @@
     // Paced replay: server allows 8 clicks/sec and one batch per 900ms,
     // so send at most 8 clicks per flush and keep the rest queued.
     if (!connected || spectator || !ws || ws.readyState !== 1) return;
-    let budget = 8;
-    for (const [idx, count] of Object.entries(pending)) {
-      if (budget <= 0) break;
-      const send = Math.min(count, budget);
-      ws.send(JSON.stringify({ type: "hit", seq: ++seq, idx: +idx, count: send }));
-      pending[idx] = count - send;
+    // 冷卻重擊：一次送一發，間隔 2.1 秒不撞伺服器冷卻
+    const first = Object.entries(pending)[0];
+    if (first) {
+      const [idx, count] = first;
+      ws.send(JSON.stringify({ type: "hit", seq: ++seq, idx: +idx, count: 1 }));
+      pending[idx] = count - 1;
       if (pending[idx] <= 0) delete pending[idx];
-      budget -= send;
+      saveQueue();
     }
-    saveQueue();
   }
   function ensureFlushTimer() {
-    if (!flushTimer) flushTimer = setInterval(flush, 1100);
+    if (!flushTimer) flushTimer = setInterval(flush, 2100);
   }
 
   // Wrap playerHit: local optimistic FX stays, intent goes to server in 1s batches.
@@ -228,9 +241,10 @@
       orig();
       if (typeof selected === "number" && selected >= 0 &&
           state && state.clicks > before) {
-        // Queue even while disconnected (cap 64): replayed after reconnect.
+        // 白天試玩沙盒不排隊（不改正式版圖）；主戰斷線才記佇列重送。
+        const inBattle = window.TTW_BATTLE && window.TTW_BATTLE.phase !== "hall";
         const total = Object.values(pending).reduce((s, v) => s + v, 0);
-        if (total < 64) {
+        if (inBattle && total < 64) {
           pending[selected] = (pending[selected] || 0) + 1;
           saveQueue();
         }
@@ -476,6 +490,14 @@
     reportDeclaration(idx) {
       if (connected && ws && ws.readyState === 1)
         ws.send(JSON.stringify({ type: "report-declaration", idx }));
+    },
+    reserve() {
+      if (connected && ws && ws.readyState === 1)
+        ws.send(JSON.stringify({ type: "reserve" }));
+    },
+    card(action) {
+      if (connected && ws && ws.readyState === 1)
+        ws.send(JSON.stringify({ type: "card", action }));
     },
   };
   hook();
