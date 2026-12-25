@@ -5,7 +5,7 @@ import fs from "node:fs";
 const src = fs.readFileSync(new URL("./worker-src.js", import.meta.url), "utf8")
   .replace("__MAP_DATA__", fs.readFileSync(new URL("./map-data.json", import.meta.url), "utf8"));
 fs.writeFileSync("/tmp/worker-test.mjs", src);
-const { WarRoom, balanceMult } = await import("/tmp/worker-test.mjs");
+const { WarRoom, balanceMult, isCleanText } = await import("/tmp/worker-test.mjs");
 
 let assertCount = 0;
 function ok(cond, label) {
@@ -336,3 +336,52 @@ console.log("TERRAIN ASSERTS DONE", process.exitCode ? "WITH FAILURES" : "ALL PA
     "保護中敵方攻擊被擋");
 }
 console.log("BALANCE ASSERTS DONE", process.exitCode ? "WITH FAILURES" : "ALL PASS");
+
+// --- 11. 區・時 lazy accrual: idempotent, migration, week reset ---
+{
+  const room = makeRoom(); await room.load();
+  const t0 = Math.floor(Date.now() / 600000) * 600000;
+  room.scoreLastAt = t0; room.scoreWeekKey = null;
+  room.scoreWeek = new Array(22).fill(0); room.scoreSeason = new Array(22).fill(0);
+  const kaohsiung = room.owner.filter(o => o === 7).length;
+  ok(room.accrueScores(t0 + 20 * 60000) === 2, "補算2個10分鐘區間");
+  ok(room.scoreSeason[7] === kaohsiung * 2, `區・時累積 ${room.scoreSeason[7]}=${kaohsiung}x2`);
+  ok(room.accrueScores(t0 + 20 * 60000) === 0 && room.scoreSeason[7] === kaohsiung * 2,
+    "區・時冪等不重複累積");
+  ok(room.accrueScores(t0 + 25 * 60000) === 0, "未滿10分鐘不累積");
+  // migration: old save without score fields
+  const old = makeRoom({ season: room.season, owner: room.owner, hp: room.hp, players: {} });
+  await old.load();
+  ok(Array.isArray(old.scoreSeason) && old.scoreSeason.every(v => v === 0) && old.declarations,
+    "舊存檔遷移預設0分/空宣言");
+  const snap = old.snapshotFor({ token: "x", faction: 7, home: 185, name: "甲", spectator: false });
+  ok(Array.isArray(snap.scores) && snap.scores.length === 22 && Array.isArray(snap.declarations),
+    "snapshot帶區・時分數與宣言清單");
+}
+// --- 12. 社群護欄 + 宣言檢舉隱藏 ---
+{
+  ok(!isCleanText("幹你娘") && !isCleanText("加我賴 http://x.com") &&
+     !isCleanText("打給我0912345678") && !isCleanText("台獨萬歲") &&
+     !isCleanText("番仔") && isCleanText("鳳山人來了") && isCleanText("今晚八點見"),
+    "敏感詞過濾：罵人/網址/電話/政治/歧視擋、正常句放行");
+  const room = makeRoom(); await room.load();
+  const ws = await connect(room, "decl1", 185, "宣言甲");
+  await send(room, ws, { type: "declare", idx: 185, text: "鳳山人來了" });
+  ok(room.liveDeclarations().some(d => d.idx === 185 && d.text === "鳳山人來了"), "插旗宣言上架");
+  await send(room, ws, { type: "declare", idx: 185, text: "幹你娘" });
+  ok(last(ws, "reject")?.reason === "bad-words", "宣言敏感詞伺服器擋下");
+  await send(room, ws, { type: "declare", idx: 117, text: "我來了" });
+  ok(last(ws, "reject")?.reason === "not-your-town", "非自己領地不能插旗");
+  for (const tok of ["rep1", "rep1", "rep2"]) {
+    const w = await connect(room, tok, 117, "檢舉者");
+    await send(room, w, { type: "report-declaration", idx: 185 });
+  }
+  ok(room.liveDeclarations().some(d => d.idx === 185), "同一人重複檢舉只算一次(2人未隱藏)");
+  const w3 = await connect(room, "rep3", 117, "檢舉者三");
+  await send(room, w3, { type: "report-declaration", idx: 185 });
+  ok(!room.liveDeclarations().some(d => d.idx === 185), "3人檢舉自動隱藏");
+  room.declarations[185].hidden = false;
+  room.declarations[185].expiresAt = Date.now() - 1;
+  ok(!room.liveDeclarations().some(d => d.idx === 185), "宣言10分鐘過期消失");
+}
+console.log("SCORE+DECLARATION ASSERTS DONE", process.exitCode ? "WITH FAILURES" : "ALL PASS");

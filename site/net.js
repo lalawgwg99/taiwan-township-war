@@ -4,7 +4,19 @@
   "use strict";
   const WS_URL = "wss://taiwan-township-war-room.lalawgwg99.workers.dev/ws";
   let ws = null, seq = 0, connected = false, spectator = false, everConnected = false;
-  let pending = {}; // townIdx -> clicks since last flush
+  let pending = {}; // townIdx -> clicks queued (persisted, replayed on reconnect)
+  try {
+    const savedQ = JSON.parse(localStorage.getItem("ttw-pending") || "null");
+    if (savedQ && Date.now() - savedQ.at < 10 * 60 * 1000) pending = savedQ.map || {};
+  } catch (e) { /* private mode */ }
+  function saveQueue() {
+    try {
+      const total = Object.values(pending).reduce((s, v) => s + v, 0);
+      if (total > 0) localStorage.setItem("ttw-pending",
+        JSON.stringify({ map: pending, at: Date.now() }));
+      else localStorage.removeItem("ttw-pending");
+    } catch (e) { /* ignore */ }
+  }
   let flushTimer = null, reconnects = 0;
 
   function token() {
@@ -40,7 +52,7 @@
     document.querySelectorAll("[data-net-note]").forEach(el => {
       el.textContent = mode === "offline"
         ? (everConnected
-          ? "跟伺服器的連線中斷了，正在重連；重連前先單人練習（電腦只防守）。連上後自動切回真人對戰，在線人數顯示真實數字。"
+          ? "連線不穩，你點的先記在手機上（最多 64 下、10 分鐘內有效），恢復後自動送出；重連前先單人練習。"
           : "現在是試玩模式：先單人練習（電腦只防守不主動攻擊），真人會戰每晚 20:00–22:00 主戰場。連上伺服器後在線人數顯示真實數字。")
         : "連線版小規模測試中：現在是真人對戰，在線人數是伺服器真實數字；連不上會退回試玩模式並明示。";
     });
@@ -83,6 +95,13 @@
         if (typeof renderPanel === "function") renderPanel();
         setNetState(spectator ? "spectator" : "online");
         setOnline(m.online);
+        if (m.scores) window.TTW_SCORES = m.scores;
+        if (m.declarations) window.TTW_DECLARATIONS = m.declarations;
+        if (spectator) { pending = {}; saveQueue(); }
+        else if (Object.keys(pending).length) {
+          feed("連線恢復，剛才記在手機上的攻擊正在自動送出。", "good", "系統");
+          ensureFlushTimer(); flush();
+        }
         myCoins = (m.you && m.you.coins) || 0;
         if (m.you && m.you.rank) {
           const nm = document.getElementById("charName");
@@ -111,6 +130,8 @@
       } else if (m.type === "delta") {
         applyChanged(m.changed);
         setOnline(m.online);
+        if (m.scores) window.TTW_SCORES = m.scores;
+        if (m.declarations) window.TTW_DECLARATIONS = m.declarations;
         (m.events || []).forEach(ev => {
           if (typeof feed !== "function") return;
           if (ev.kind === "capture") {
@@ -128,6 +149,8 @@
           else if (ev.kind === "full-county") feed(`${ev.to}拿下整個${ev.county}，治理加成生效！`, "good", "治理");
           else if (ev.kind === "weekly-settled") feed(`每週小結算完成（${ev.week} 那週），獎勵已入帳。`, "good", "結算");
           else if (ev.kind === "invite-settled") feed(`${ev.inviter}邀請的朋友完成第一場，雙方獎勵到帳。`, "good", "招募");
+          else if (ev.kind === "declaration") feed(`${ev.by}在${ev.town}插旗：「${ev.text}」`, "info", "宣言");
+          else if (ev.kind === "declaration-hidden") feed(`${ev.town}的宣言被檢舉隱藏了。`, "info", "宣言");
         });
         if (m.countyPanel) renderGov(m.countyPanel);
         if (m.ally) renderAlly(m.ally);
@@ -153,8 +176,10 @@
       } else if (m.type === "ally-proposed" || m.type === "ally-voted") {
         if (m.ally) renderAlly(m.ally);
         if (typeof say === "function") say(m.type === "ally-proposed" ? "提案送出，雙方投票期間停火。" : "投票完成，票數即時公開。");
-      } else if (m.type === "reject" && ["ally","ceasefire","abandon-cooldown","core-town","no-battle-record","proposal-pending","ally-too-young","rank-too-low","same-ip-vote","typhoon-ceasefire"].includes(m.reason)) {
+      } else if (m.type === "reject" && ["ally","ceasefire","abandon-cooldown","core-town","no-battle-record","proposal-pending","ally-too-young","rank-too-low","same-ip-vote","typhoon-ceasefire","bad-words","not-your-town","bad-declaration"].includes(m.reason)) {
         const notes = { ally: "那是盟友的領地，系統擋下不能打。", ceasefire: "雙方停火中（投票/緩衝期），不能打。",
+          "bad-words": "這句不能用：罵人、政治、歧視、網址、電話都不行。",
+          "not-your-town": "要先攻下這個鄉鎮才能插旗。", "bad-declaration": "宣言要 1 到 15 個字。",
           "typhoon-ceasefire": "該縣市陣風達颱風級，停戰保護中，領地不會掉。",
           "abandon-cooldown": "剛放棄的鄉鎮冷卻中，1 小時內不能重攻。", "core-town": "核心區不能放棄，只能放邊境或飛地。",
           "no-battle-record": "要有出戰紀錄才能投票聯盟。", "proposal-pending": "已有待投票提案，先投完這個。",
@@ -176,11 +201,22 @@
   }
 
   function flush() {
-    if (!connected || !ws || ws.readyState !== 1) { pending = {}; return; }
-    Object.entries(pending).forEach(([idx, count]) => {
-      ws.send(JSON.stringify({ type: "hit", seq: ++seq, idx: +idx, count }));
-    });
-    pending = {};
+    // Paced replay: server allows 8 clicks/sec and one batch per 900ms,
+    // so send at most 8 clicks per flush and keep the rest queued.
+    if (!connected || spectator || !ws || ws.readyState !== 1) return;
+    let budget = 8;
+    for (const [idx, count] of Object.entries(pending)) {
+      if (budget <= 0) break;
+      const send = Math.min(count, budget);
+      ws.send(JSON.stringify({ type: "hit", seq: ++seq, idx: +idx, count: send }));
+      pending[idx] = count - send;
+      if (pending[idx] <= 0) delete pending[idx];
+      budget -= send;
+    }
+    saveQueue();
+  }
+  function ensureFlushTimer() {
+    if (!flushTimer) flushTimer = setInterval(flush, 1100);
   }
 
   // Wrap playerHit: local optimistic FX stays, intent goes to server in 1s batches.
@@ -190,10 +226,16 @@
     window.playerHit = function () {
       const before = (typeof state !== "undefined" && state) ? state.clicks : 0;
       orig();
-      if (connected && !spectator && typeof selected === "number" && selected >= 0 &&
+      if (typeof selected === "number" && selected >= 0 &&
           state && state.clicks > before) {
-        pending[selected] = (pending[selected] || 0) + 1;
-        if (!flushTimer) flushTimer = setInterval(flush, 1000);
+        // Queue even while disconnected (cap 64): replayed after reconnect.
+        const total = Object.values(pending).reduce((s, v) => s + v, 0);
+        if (total < 64) {
+          pending[selected] = (pending[selected] || 0) + 1;
+          saveQueue();
+        }
+        ensureFlushTimer();
+        if (connected && !spectator) flush();
       }
     };
     // Shout: also notify same-faction real players via server.
@@ -424,7 +466,18 @@
     }).join("");
   }
 
-  window.TTW_NET = { get connected() { return connected; }, get spectator() { return spectator; } };
+  window.TTW_NET = {
+    get connected() { return connected; },
+    get spectator() { return spectator; },
+    declare(idx, text) {
+      if (connected && ws && ws.readyState === 1)
+        ws.send(JSON.stringify({ type: "declare", idx, text }));
+    },
+    reportDeclaration(idx) {
+      if (connected && ws && ws.readyState === 1)
+        ws.send(JSON.stringify({ type: "report-declaration", idx }));
+    },
+  };
   hook();
   connect();
 })();

@@ -130,6 +130,26 @@ export function balanceMult(territory, defenderTerritory, isHomeCounty) {
   return { mult: Math.min(4.5, mult), reasons };
 }
 
+// 社群護欄：暱稱/喊話/宣言共用。罵人、政治人物/口號、族群歧視、網址、
+// 電話與長串數字一律擋。伺服器端判定，前端過濾只是即時提示。
+const BLOCK_WORDS = [
+  "幹你娘","幹你","靠北","靠腰","三小","白癡","白痴","智障","去死","王八蛋","賤人","婊子",
+  "fuck","shit","bitch","asshole",
+  "台獨","統一台灣","武統","共產黨","民進黨","國民黨","民眾黨","習近平","蔡英文","賴清德","柯文哲","韓國瑜",
+  "番仔","外省豬","本省豬","支那","黑鬼","死外勞","原住民都","客家人都",
+  "系統管理員","官方客服","管理員",
+];
+export function isCleanText(text) {
+  const raw = String(text || "");
+  const norm = raw.toLowerCase().replace(/[\s\-_.·・*＊]/g, "");
+  if (BLOCK_WORDS.some(w => norm.includes(w))) return false;
+  if (/https?:|www\.|\.com|\.tw|\.net|\.org|line\.me|t\.me\//i.test(raw)) return false;
+  if (/09\d{8}/.test(norm) || /\d{8,}/.test(norm)) return false;
+  return true;
+}
+const DECLARATION_MS = 10 * 60 * 1000; // 插旗宣言 10 分鐘自動消失
+const SCORE_INTERVAL_MS = 10 * 60 * 1000; // 區・時：每 10 分鐘累積一次領地數
+
 export class WarRoom {
   constructor(state, env) {
     this.state = state;
@@ -159,11 +179,21 @@ export class WarRoom {
         this.allyCooldownUntil = saved.allyCooldownUntil || {};
         this.lastMaintenance = saved.lastMaintenance || null;
         this.lastWeekly = saved.lastWeekly || null;
+        // 區・時計分＋宣言：舊存檔缺欄位預設 0/空，不重複累積。
+        this.scoreWeek = saved.scoreWeek || new Array(COUNTIES.length).fill(0);
+        this.scoreSeason = saved.scoreSeason || new Array(COUNTIES.length).fill(0);
+        this.scoreLastAt = saved.scoreLastAt || null;
+        this.scoreWeekKey = saved.scoreWeekKey || null;
+        this.declarations = saved.declarations || {};
       } else {
         // New season (or first run): settle previous season idempotently, reset map.
         let carried = {};
         if (saved && this.settledSeason !== saved.season) {
-          const ranking = this.rankingOf(saved.owner);
+          // 賽季冠軍看區・時累積（舊存檔無分數才退回當下版圖）。
+          const ranking = (saved.scoreSeason || []).some(v => v > 0)
+            ? COUNTIES.map((name, i) => ({ county: name, towns: saved.owner.filter(o => o === i).length,
+                score: saved.scoreSeason[i] || 0 })).sort((a, b) => b.score - a.score)
+            : this.rankingOf(saved.owner);
           await this.state.storage.put("settled:" + saved.season, {
             season: saved.season, at: Date.now(), ranking,
           });
@@ -192,6 +222,10 @@ export class WarRoom {
         this.treasury = {}; this.abandoned = {}; this.governors = {};
         this.inviteCodes = (saved && saved.inviteCodes) || {};
         this.allyCooldownUntil = {}; this.lastMaintenance = null; this.lastWeekly = null;
+        this.scoreWeek = new Array(COUNTIES.length).fill(0);
+        this.scoreSeason = new Array(COUNTIES.length).fill(0);
+        this.scoreLastAt = null; this.scoreWeekKey = null;
+        this.declarations = {};
         this.settledSeason = saved ? saved.season : null;
         await this.persist();
       }
@@ -270,6 +304,9 @@ export class WarRoom {
       treasury: this.treasury, abandoned: this.abandoned, governors: this.governors,
       inviteCodes: this.inviteCodes, allyCooldownUntil: this.allyCooldownUntil,
       lastMaintenance: this.lastMaintenance, lastWeekly: this.lastWeekly,
+      scoreWeek: this.scoreWeek, scoreSeason: this.scoreSeason,
+      scoreLastAt: this.scoreLastAt, scoreWeekKey: this.scoreWeekKey,
+      declarations: this.declarations,
     });
   }
 
@@ -420,7 +457,57 @@ export class WarRoom {
     return rec.troops;
   }
 
+  // 區・時 lazy accrual：事件/snapshot/結算時依經過的 10 分鐘區間補算，
+  // 不設定時器喚醒 DO（休眠不破壞）。版圖以補算當下為準；攻下前先補算，
+  // 所以閒置期間版圖不變時完全正確。冪等：scoreLastAt 只往前推。
+  accrueScores(now = Date.now()) {
+    if (!this.scoreWeek) this.scoreWeek = new Array(COUNTIES.length).fill(0);
+    if (!this.scoreSeason) this.scoreSeason = new Array(COUNTIES.length).fill(0);
+    if (!this.scoreLastAt) {
+      this.scoreLastAt = Math.floor(now / SCORE_INTERVAL_MS) * SCORE_INTERVAL_MS;
+      this.scoreWeekKey = weekKey(now);
+      return 0;
+    }
+    let intervals = Math.floor((now - this.scoreLastAt) / SCORE_INTERVAL_MS);
+    if (intervals <= 0) return 0;
+    intervals = Math.min(intervals, 10000); // 防異常時鐘跳躍灌分
+    const counts = new Array(COUNTIES.length).fill(0);
+    this.owner.forEach(o => counts[o]++);
+    for (let k = 0; k < intervals; k++) {
+      const at = this.scoreLastAt + k * SCORE_INTERVAL_MS;
+      const wk = weekKey(at);
+      if (this.scoreWeekKey && wk !== this.scoreWeekKey)
+        this.scoreWeek = new Array(COUNTIES.length).fill(0);
+      this.scoreWeekKey = wk;
+      for (let c = 0; c < COUNTIES.length; c++) {
+        this.scoreWeek[c] += counts[c];
+        this.scoreSeason[c] += counts[c];
+      }
+    }
+    this.scoreLastAt += intervals * SCORE_INTERVAL_MS;
+    return intervals;
+  }
+  scoreRanking() {
+    const counts = new Array(COUNTIES.length).fill(0);
+    this.owner.forEach(o => counts[o]++);
+    return COUNTIES.map((name, i) => ({ county: i, name, towns: counts[i],
+      weekScore: (this.scoreWeek || [])[i] || 0,
+      seasonScore: (this.scoreSeason || [])[i] || 0 }))
+      .sort((a, b) => b.seasonScore - a.seasonScore || b.towns - a.towns);
+  }
+  liveDeclarations(now = Date.now()) {
+    const out = [];
+    for (const [idx, d] of Object.entries(this.declarations || {})) {
+      if (d.expiresAt <= now) { delete this.declarations[idx]; continue; }
+      if (d.hidden) continue;
+      out.push({ idx: +idx, text: d.text, by: d.by, faction: d.faction,
+                 expiresAt: d.expiresAt, reports: (d.reports || []).length });
+    }
+    return out;
+  }
+
   snapshotFor(sess) {
+    this.accrueScores();
     this.applyRegen(Date.now());
     const oc = this.onlineCounts();
     return {
@@ -442,6 +529,8 @@ export class WarRoom {
              troops: this.players[sess.token] ? this.regenTroops(this.players[sess.token]) : 0,
              troopCap: rankOf(this.players[sess.token] || {}).troops },
       ranking: this.rankingOf(this.owner).slice(0, 5),
+      scores: this.scoreRanking(),
+      declarations: this.liveDeclarations(),
       countyPanel: this.countyPanel(sess.faction),
       protected: this.protectedUntil
         .map((until, idx) => ({ idx, until })).filter(p => p.until > Date.now()),
@@ -477,6 +566,7 @@ export class WarRoom {
     const token = (url.searchParams.get("token") || "").slice(0, 64);
     const home = Math.max(0, Math.min(N - 1, parseInt(url.searchParams.get("home") || "0", 10) || 0));
     let name = (url.searchParams.get("name") || "守護者").slice(0, 10).replace(/[<>&"]/g, "");
+    if (!isCleanText(name)) name = "守護者"; // 暱稱護欄：伺服器端擋，不只前端
     if (!token) return new Response("token required", { status: 400, headers: CORS });
     const ipHash = url.searchParams.get("iph") || hashStr(request.headers.get("cf-connecting-ip") || "unknown");
 
@@ -573,6 +663,8 @@ export class WarRoom {
     else if (msg.type === "ally-propose") this.handleAllyPropose(ws, sess, msg);
     else if (msg.type === "ally-vote") this.handleAllyVote(ws, sess, msg);
     else if (msg.type === "ally-exit") this.handleAllyExit(ws, sess, msg);
+    else if (msg.type === "declare") this.handleDeclare(ws, sess, msg);
+    else if (msg.type === "report-declaration") this.handleReportDeclaration(ws, sess, msg);
     else if (msg.type === "invite-register") this.handleInviteRegister(ws, sess, msg);
     else if (msg.type === "invite-claim") this.handleInviteClaim(ws, sess, msg);
   }
@@ -671,6 +763,7 @@ export class WarRoom {
     this.dirty.add(idx); this.version++;
 
     if (this.hp[idx] <= 0) {
+      this.accrueScores(now); // 版圖改變前先補算區・時
       const from = this.owner[idx];
       this.owner[idx] = faction;
       this.hp[idx] = CAPTURE_HP;
@@ -995,6 +1088,7 @@ export class WarRoom {
   // Nightly settlement (lazy, idempotent per Taipei date): players with
   // nightly contrib >= 10 earn coins/exp; winning county members get honor.
   settleNightly() {
+    this.accrueScores();
     const tpe = new Date(Date.now() + 8 * 3600e3);
     const dateKey = tpe.toISOString().slice(0, 10);
     const hour = tpe.getUTCHours();
@@ -1090,6 +1184,41 @@ export class WarRoom {
     if (changed) this.persist();
   }
 
+  handleDeclare(ws, sess, msg) {
+    const idx = msg.idx | 0;
+    const text = String(msg.text || "").trim().slice(0, 15);
+    if (idx < 0 || idx >= N || !text)
+      return ws.send(JSON.stringify({ type: "reject", reason: "bad-declaration" }));
+    if (this.owner[idx] !== sess.faction)
+      return ws.send(JSON.stringify({ type: "reject", reason: "not-your-town" }));
+    if (!isCleanText(text))
+      return ws.send(JSON.stringify({ type: "reject", reason: "bad-words" }));
+    this.declarations = this.declarations || {};
+    this.declarations[idx] = { text, by: sess.name, faction: sess.faction,
+      at: Date.now(), expiresAt: Date.now() + DECLARATION_MS, reports: [], hidden: false };
+    this.events.push({ kind: "declaration", idx, town: TOWNS[idx][0], text,
+      by: sess.name, expiresAt: this.declarations[idx].expiresAt, at: Date.now() });
+    this.dirty.add(idx);
+    this.persist();
+    this.scheduleBroadcast();
+    ws.send(JSON.stringify({ type: "declared", idx, text }));
+  }
+  handleReportDeclaration(ws, sess, msg) {
+    const idx = msg.idx | 0;
+    const d = (this.declarations || {})[idx];
+    if (!d || d.hidden || d.expiresAt <= Date.now()) return;
+    d.reports = d.reports || [];
+    if (!d.reports.includes(sess.token)) d.reports.push(sess.token); // 同一人只算一次
+    if (d.reports.length >= 3) {
+      d.hidden = true;
+      this.events.push({ kind: "declaration-hidden", idx, town: TOWNS[idx][0], at: Date.now() });
+      this.dirty.add(idx);
+      this.scheduleBroadcast();
+    }
+    this.persist();
+    ws.send(JSON.stringify({ type: "reported", idx, reports: d.reports.length, hidden: !!d.hidden }));
+  }
+
   handleShout(ws, sess, msg) {
     const now = Date.now();
     if (now - sess.shoutAt < SHOUT_COOLDOWN_MS) {
@@ -1133,6 +1262,8 @@ export class WarRoom {
           type: "delta", version: this.version, changed, events,
           online: { total: oc.total, county: oc.byCounty[s.faction] || 0, town: oc.byTown[s.home] || 0 },
           ranking: this.rankingOf(this.owner).slice(0, 5),
+          scores: this.scoreRanking(),
+          declarations: this.liveDeclarations(),
           countyPanel: this.countyPanel(s.faction),
           ally: this.allyState(),
         }));

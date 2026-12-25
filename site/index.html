@@ -82,12 +82,24 @@
     <p class="sel-line"><span class="sel-name" id="selName">還沒選</span><span class="sel-hp" id="selHp"></span></p>
     <div class="hpbar" aria-hidden="true"><i id="hpFill"></i></div>
     <p class="sel-info" id="selInfo" hidden>點地圖上的鄉鎮</p>
+    <p class="sel-decl" id="selDecl" hidden></p>
     <div class="chip-row">
       <button type="button" id="reco" class="reco">鎖定最近前線</button>
       <button type="button" id="shoutBtn" class="shout">喊話支援</button>
     </div>
   </section>
   <p class="msg" id="msg" role="status"></p>
+
+  <!-- 插旗宣言：攻下後留一句話，10 分鐘消失 -->
+  <section class="declare-bar" id="declareBar" hidden aria-label="插旗宣言">
+    <p class="declare-title" id="declareTitle">攻下了！留一句插旗宣言（15 字內，10 分鐘消失）</p>
+    <div class="declare-presets" id="declarePresets"></div>
+    <div class="declare-row">
+      <input id="declareInput" maxlength="15" placeholder="自己寫一句">
+      <button type="button" id="declareSend">插旗</button>
+      <button type="button" id="declareSkip">跳過</button>
+    </div>
+  </section>
 
   <!-- 右下：技能圓鈕群＋攻擊大鈕（拇指區） -->
   <div class="skill-cluster">
@@ -99,6 +111,7 @@
   <div class="guide" id="guide" hidden role="dialog" aria-label="怎麼玩">
     <div class="guide-card">
       <h2>守住你的家鄉！</h2>
+      <p class="guide-sell">每晚 20:00–22:00 開戰，不用 24 小時爆肝<br>不賣雙倍火力，公平拼手速</p>
       <p class="guide-invite" id="guideInvite" hidden></p>
       <ol class="guide-steps">
         <li><div><strong>你是<span id="guideCounty">高雄市</span>的守護者</strong><span>家鄉是<span id="guideHome">鳳山區</span>，地圖上閃紅框的是敵人</span></div></li>
@@ -175,7 +188,8 @@
     <button type="button" id="start" class="start">重新開始一局</button>
     <button type="button" id="share" class="share">複製求援文</button>
     <p class="clicks-line">本季點擊 <strong id="clicks">0</strong> 下（每秒最多算 8 下）</p>
-    <h2>縣市戰況排行</h2>
+    <h2>縣市排行（區・時累積）</h2>
+    <p class="char-sub">每 10 分鐘把各縣市領地數累積一次，看的是整季守住多久，不是最後一秒版圖。</p>
     <ol class="rank" id="rank"></ol>
   </aside>
 
@@ -266,10 +280,12 @@
       <li>正式版每晚 20:00–22:00 是主戰場，非開戰時段傷害降低；現在是試玩模式，傷害正常不擋你玩。</li>
       <li>不用 GPS 定位：選家鄉就是選陣營，本季鎖定不能換，你人在外地出差照樣為家鄉打，貢獻全算家鄉縣市。換家鄉要等換季；本季硬換貢獻清零且不能再換。</li>
       <li>攻擊範圍公平：只能打跟我方領地接壤的敵區，戰線推到哪打到哪，不能空降遠方亂打；聯盟版可支援盟友戰區，貢獻算自己縣市、領地歸盟友。</li>
+      <li>計分看「區・時」：每 10 分鐘把各縣市領地數累積進週/季分數，守得久比最後一秒搶得多重要。</li>
+      <li>插旗宣言：攻下敵區可留 15 字內一句話，顯示在該區與戰報，10 分鐘自動消失；罵人、政治、歧視、網址、電話會被擋，3 人檢舉自動隱藏。</li>
     </ul>
     <button type="button" id="replayGuide" class="share">重看三步引導</button>
     <button type="button" id="soundBtn" class="share" aria-pressed="false">音效關</button>
-    <p class="src">地圖界線：內政部鄉鎮市區界線（政府資料開放平臺），經 taiwan-atlas（MIT）轉檔。縣市對戰純屬好玩，不代表地區優劣或政治立場。</p>
+    <p class="src">地圖界線：內政部鄉鎮市區界線（政府資料開放平臺），經 taiwan-atlas（MIT）轉檔。純屬遊戲，不代表任何地區立場，留言由玩家自行發布；宣言 10 分鐘自動消失，3 人檢舉自動隱藏。</p>
   </aside>
   <!-- 分頁專屬畫面：非戰場頁全頁顯示，不疊在地圖上；內容由 app.js 把原抽屜搬入 -->
   <section class="tabpage" id="page-legion" hidden aria-label="軍團"></section>

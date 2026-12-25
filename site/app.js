@@ -847,8 +847,12 @@ function renderPanel() {
     `<div class="${r.county === player ? "me" : ""}">${i + 1}. <span class="dot" style="background:${COUNTIES[r.county].color}"></span>${r.name} ${r.towns}區</div>`
   ).join("") + (myRankNow > 3
     ? `<div class="me">${myRankNow}. ${COUNTIES[player].name} ${fullRank[myRankNow - 1].towns}區（我方）</div>` : "");
-  $("rank").innerHTML = fullRank.slice(0, 8).map(r =>
-    `<li class="${r.county === player ? "me" : ""}"><span class="dot" style="background:${COUNTIES[r.county].color}"></span><span class="n">${r.name}${r.county === player ? "（我方）" : ""}</span><span class="v">${r.towns} 區</span></li>`
+  const scores = window.TTW_SCORES;
+  $("rank").innerHTML = (scores && scores.length
+    ? scores.slice(0, 8).map(r =>
+      `<li class="${r.county === player ? "me" : ""}"><span class="dot" style="background:${COUNTIES[r.county].color}"></span><span class="n">${r.name}${r.county === player ? "（我方）" : ""}</span><span class="v">${r.seasonScore} 區・時（目前 ${r.towns} 區）</span></li>`)
+    : fullRank.slice(0, 8).map(r =>
+      `<li class="${r.county === player ? "me" : ""}"><span class="dot" style="background:${COUNTIES[r.county].color}"></span><span class="n">${r.name}${r.county === player ? "（我方）" : ""}</span><span class="v">${r.towns} 區（連線後累積區・時）</span></li>`)
   ).join("");
   if (selected >= 0) {
     const t = TOWNS[selected], own = state.owner[selected];
@@ -877,6 +881,26 @@ function renderPanel() {
         ? "・" + balanceMultFor(selected).reasons.join("、") : "");
     // Selected name sits below the town (arrow above, castle at centre);
     // home already has its own label, so no duplicate there.
+    const decl = declarationOf(selected);
+    const declEl = $("selDecl");
+    if (decl) {
+      declEl.hidden = false;
+      declEl.textContent = `「${decl.text}」— ${decl.by}${decl.online ? "" : "（單人呈現）"}`;
+      if (decl.by !== char.name) {
+        const rb = document.createElement("button");
+        rb.type = "button"; rb.textContent = "檢舉";
+        rb.onclick = () => {
+          if (decl.online && window.TTW_NET && window.TTW_NET.reportDeclaration) {
+            window.TTW_NET.reportDeclaration(selected);
+            say("已檢舉，3 人檢舉會自動隱藏。");
+          } else if (localDeclarations[selected]) {
+            localDeclarations[selected].reports.add("me");
+            say("已檢舉，3 人檢舉會自動隱藏。");
+          }
+        };
+        declEl.appendChild(rb);
+      }
+    } else declEl.hidden = true;
     selLabel.style.display = selected === homeIdx ? "none" : "";
     selLabel.setAttribute("x", t.x);
     selLabel.setAttribute("y", t.y + 13 / Math.sqrt(Math.max(view.k, .5)));
@@ -976,6 +1000,7 @@ function playerHit() {
   combo = now - lastComboAt < 1400 ? combo + 1 : 1;
   lastComboAt = now;
   state.clicks++;
+  maybeUnlockTabs();
   const frenzy = elapsed < frenzyUntil;
   const bal = state.owner[selected] !== player ? balanceMultFor(selected) : { mult: 1 };
   const dmg = Math.round((12 + (char.lv - 1) * 2 + (combo >= 8 ? 3 : 0)) * (frenzy ? 2 : 1) *
@@ -1000,6 +1025,7 @@ function playerHit() {
     chargeFx(from, selected);
     const captured = selected;
     onPlayerCapture(captured);
+    showDeclareBar(captured);
     renderTowns(new Set([captured]));
     // 攻下後自動鎖下一個任務目標：大鈕維持「攻擊」，不會變成幫新領地補血。
     const next = (questStep < 3 && questIdx >= 0) ? questIdx : recoIdx;
@@ -1137,6 +1163,7 @@ function start() {
 function tick() {
   if (over) return;
   timeLeft--; elapsed++;
+  maybeUnlockTabs();
   const chip = $("eventChip");
   if (elapsed >= nextFrenzyAt && elapsed >= frenzyUntil) {
     frenzyUntil = elapsed + 20;
@@ -1210,7 +1237,36 @@ let currentTab = "battle";
   note("page-gov", "領地治理的金庫、維護與守將由伺服器結算；下方可選家鄉與看縣市排行。");
   note("page-shop", "軍需商店金幣由伺服器結算，連上後才能購買。");
 })();
+// 漸進式露出：新玩家前 30 秒/打滿 10 下前只聚焦戰場；老玩家不鎖回去。
+let tabsUnlocked = (() => {
+  try {
+    if (localStorage.getItem("ttw-unlocked") === "1") return true;
+    if (localStorage.getItem("ttw-char") && !localStorage.getItem("ttw-first-at"))
+      return true; // 舊版老玩家（無首訪標記）不鎖回去
+  } catch (e) { /* private mode */ }
+  return false;
+})();
+function applyTabLock() {
+  document.querySelectorAll(".tabbar button[data-tab]").forEach(b => {
+    const locked = !tabsUnlocked && b.dataset.tab !== "battle";
+    b.classList.toggle("locked", locked);
+    b.setAttribute("aria-disabled", String(locked));
+  });
+}
+function maybeUnlockTabs() {
+  if (tabsUnlocked) return;
+  if ((state && state.clicks >= 10) || elapsed >= 30) {
+    tabsUnlocked = true;
+    try { localStorage.setItem("ttw-unlocked", "1"); } catch (e) { /* ignore */ }
+    applyTabLock();
+    say("軍團、治理、聯盟、商店都解鎖了，點下方分頁看看。");
+  }
+}
 function switchTab(tab) {
+  if (!tabsUnlocked && tab !== "battle") {
+    say("先專心打：打滿 10 下或玩 30 秒，軍團/治理/聯盟/商店就解鎖。");
+    tab = "battle";
+  }
   currentTab = tab;
   Object.entries(TAB_PAGES).forEach(([t, pid]) => { $(pid).hidden = t !== tab; });
   document.querySelectorAll(".tabbar button").forEach(b => {
@@ -1219,12 +1275,14 @@ function switchTab(tab) {
     if (on) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
   });
   $("scrim").hidden = true;
+  applyTabLock();
   if (tab === "legion") { renderChar(); renderQuestList(); }
   if (tab === "ally") renderInvite();
   const page = TAB_PAGES[tab] && $(TAB_PAGES[tab]);
   if (page) page.scrollTop = 0;
 }
 document.querySelectorAll(".tabbar button").forEach(b => b.onclick = () => switchTab(b.dataset.tab));
+applyTabLock();
 // 桌機側邊欄角色摘要同步：與左下角色簇共用同一份 state，renderPanel
 // 每次異動都呼叫（初始 render 也算），不再出現「領地 –」。
 function syncSideChar() {
@@ -1502,10 +1560,22 @@ function renderChar() {
   $("coins").textContent = char.coins;
   renderInvite();
 }
-const NAME_BLOCK = ["系統", "管理員", "官方", "admin", "幹", "靠北"];
+// 社群護欄（與伺服器 isCleanText 同清單；伺服器端也會擋，前端先提示）
+const BLOCK_WORDS = ["幹你娘","幹你","靠北","靠腰","三小","白癡","白痴","智障","去死","王八蛋","賤人","婊子",
+  "fuck","shit","bitch","asshole","台獨","統一台灣","武統","共產黨","民進黨","國民黨","民眾黨",
+  "習近平","蔡英文","賴清德","柯文哲","韓國瑜","番仔","外省豬","本省豬","支那","黑鬼","死外勞",
+  "原住民都","客家人都","系統管理員","官方客服","管理員","系統","官方","admin"];
+function isCleanText(text) {
+  const raw = String(text || "");
+  const norm = raw.toLowerCase().replace(/[\s\-_.·・*＊]/g, "");
+  if (BLOCK_WORDS.some(w => norm.includes(w))) return false;
+  if (/https?:|www\.|\.com|\.tw|\.net|\.org|line\.me|t\.me\//i.test(raw)) return false;
+  if (/09\d{8}/.test(norm) || /\d{8,}/.test(norm)) return false;
+  return true;
+}
 function validName(v) {
   if (v.length < 2 || v.length > 10) return "名字要 2 到 10 個字。";
-  if (NAME_BLOCK.some(w => v.toLowerCase().includes(w))) return "這個名字不能用，換一個。";
+  if (!isCleanText(v)) return "這個名字不能用，換一個。";
   return null;
 }
 $("nameSave").onclick = () => {
@@ -1637,6 +1707,54 @@ function onPlayerCapture(idx) {
   saveChar(); renderChar(); renderSkills(); renderQuestList();
   maybeClaimInviteReward(); // 攻下第一區＝完成第一場，邀請獎勵到帳
 }
+
+// --- 插旗宣言：攻下留一句，10 分鐘消失；連線伺服器權威，單人本地呈現 ---
+let localDeclarations = {}; // idx -> {text, by, expiresAt(elapsed), reports:Set, hidden}
+let declareIdx = -1, declareTimer = null;
+function declarationOf(idx) {
+  const net = (window.TTW_DECLARATIONS || []).find(d => d.idx === idx);
+  if (net) return { ...net, online: true };
+  const local = localDeclarations[idx];
+  if (local && !local.hidden && elapsed < local.expiresAt)
+    return { idx, text: local.text, by: local.by, online: false };
+  return null;
+}
+function showDeclareBar(idx) {
+  declareIdx = idx;
+  const home = TOWNS[homeIdx];
+  $("declareTitle").textContent =
+    `攻下${TOWNS[idx].name}！留一句插旗宣言（15 字內，10 分鐘消失）`;
+  const presets = [`${home.name}人來了`, `守住${home.name}`, "今晚八點見", "鄉親集結，守家鄉"];
+  $("declarePresets").innerHTML = "";
+  presets.forEach(txt => {
+    const b = document.createElement("button");
+    b.type = "button"; b.textContent = txt;
+    b.onclick = () => submitDeclaration(txt);
+    $("declarePresets").appendChild(b);
+  });
+  $("declareInput").value = "";
+  $("declareBar").hidden = false;
+  clearTimeout(declareTimer);
+  declareTimer = setTimeout(() => { $("declareBar").hidden = true; }, 20000);
+}
+function submitDeclaration(raw) {
+  const text = String(raw || "").trim().slice(0, 15);
+  if (!text || declareIdx < 0) return;
+  if (!isCleanText(text)) { say("這句不能用：罵人、政治、歧視、網址、電話都不行，換一句。"); return; }
+  const idx = declareIdx;
+  $("declareBar").hidden = true;
+  if (window.TTW_NET && window.TTW_NET.connected && window.TTW_NET.declare) {
+    window.TTW_NET.declare(idx, text);
+    feed(`你在${TOWNS[idx].name}插旗：「${text}」`, "good", "宣言");
+  } else {
+    localDeclarations[idx] = { text, by: char.name, expiresAt: elapsed + 600,
+      reports: new Set(), hidden: false };
+    feed(`你在${TOWNS[idx].name}插旗：「${text}」（單人呈現，10 分鐘消失）`, "good", "宣言");
+  }
+  renderPanel();
+}
+$("declareSend").onclick = () => submitDeclaration($("declareInput").value);
+$("declareSkip").onclick = () => { $("declareBar").hidden = true; };
 
 // --- 喊話支援：求援文分享＋遊戲內集結效果 ---
 async function shoutForHelp() {
@@ -1841,6 +1959,10 @@ function bossTick() {
 
 // --- onboarding guide / war start gate ---
 function showGuide() {
+  try {
+    if (!localStorage.getItem("ttw-first-at"))
+      localStorage.setItem("ttw-first-at", String(Date.now()));
+  } catch (e) { /* private mode */ }
   openSheet(null);
   $("guideCounty").textContent = COUNTIES[player].name;
   $("guideHome").textContent = TOWNS[homeIdx].name;
