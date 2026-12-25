@@ -56,6 +56,8 @@
           if (nm && !nm.textContent.includes("・")) nm.textContent += "・" + m.you.rank;
           const on = document.querySelector(".online-soon");
           if (on) on.textContent += `｜軍團兵力 ${m.you.troops}/${m.you.troopCap}`;
+          const ll = document.getElementById("legionLine");
+          if (ll) ll.textContent = `軍階 ${m.you.rank}・帶兵 ${m.you.troops}/${m.you.troopCap}（上限隨軍階增加，新兵 50 → 軍團長 1000；攻城消耗兵力、約 1 小時補滿）。`;
         }
         shopUI();
         govUI();
@@ -176,20 +178,23 @@
     if (document.getElementById("ttwShopBtn")) return;
     const btn = document.createElement("button");
     btn.id = "ttwShopBtn"; btn.type = "button"; btn.textContent = "軍需商店";
-    btn.style.cssText = "position:fixed;right:12px;bottom:196px;z-index:60;min-height:44px;padding:0 14px;background:#161b22;color:#f6f2e9;border:1px solid #e0b354;border-radius:4px;font-size:14px";
+    btn.style.cssText = "display:none";
     const panel = document.createElement("div");
     panel.id = "ttwShop";
-    panel.style.cssText = "position:fixed;inset:auto 12px 248px 12px;z-index:61;background:#161b22;color:#f6f2e9;border:1px solid #e0b354;border-radius:6px;padding:14px;display:none;max-width:420px;margin-left:auto";
-    panel.innerHTML = '<div style="display:flex;justify-content:space-between;align-items:center"><strong>軍需商店</strong><span id="ttwCoins"></span></div>' +
+    panel.style.cssText = "background:#161b22;color:#f6f2e9;border:1px solid #e0b354;border-radius:6px;padding:14px";
+    panel.innerHTML = '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><strong>軍需商店</strong><span id="ttwCoins"></span><button type="button" data-panel-close aria-label="關閉" style="min-width:48px;min-height:48px;font-size:20px;font-weight:900;background:#f6f2e9;color:#161b22;border:0;border-radius:10px;cursor:pointer;flex:none">✕</button></div>' +
       '<p style="font-size:13px;opacity:.8;margin:6px 0">金幣伺服器結算。只賣消耗品與外觀，不賣攻擊力、不賣貢獻。</p>' +
       SHOP.map(([id, name, price]) =>
         `<div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-top:1px solid #333"><span>${name}</span><button type="button" data-buy="${id}" style="min-height:44px;padding:0 16px;background:#b82920;color:#fff;border:0;border-radius:4px">${price} 金幣</button></div>`).join("");
     document.body.appendChild(btn);
-    document.body.appendChild(panel);
-    btn.onclick = () => {
-      panel.style.display = panel.style.display === "none" ? "block" : "none";
-      const c = document.getElementById("ttwCoins");
-      if (c) c.textContent = "金幣 " + myCoins;
+    const shopPage = document.getElementById("page-shop");
+    if (shopPage) { const n = shopPage.querySelector(".page-note"); if (n) n.remove(); shopPage.appendChild(panel); }
+    else document.body.appendChild(panel);
+    const c = document.getElementById("ttwCoins");
+    if (c) c.textContent = "金幣 " + myCoins;
+    btn.onclick = () => { if (window.ttwPanel) window.ttwPanel.toggle("ttwShop"); };
+    panel.querySelector("[data-panel-close]").onclick = () => {
+      if (window.ttwPanel) window.ttwPanel.close();
     };
     panel.querySelectorAll("[data-buy]").forEach(b => {
       b.onclick = () => {
@@ -211,27 +216,35 @@
     if (document.getElementById("ttwGovBtn")) return;
     const btn = document.createElement("button");
     btn.id = "ttwGovBtn"; btn.type = "button"; btn.textContent = "領地治理";
-    btn.style.cssText = "position:fixed;right:12px;bottom:248px;z-index:60;min-height:44px;padding:0 14px;background:#161b22;color:#f6f2e9;border:1px solid #e0b354;border-radius:4px;font-size:14px";
+    btn.style.cssText = "display:none";
     govPanel = document.createElement("div");
     govPanel.id = "ttwGov";
-    govPanel.style.cssText = "position:fixed;inset:auto 12px 300px 12px;z-index:61;background:#161b22;color:#f6f2e9;border:1px solid #e0b354;border-radius:6px;padding:14px;display:none;max-width:420px;margin-left:auto;font-size:14px;line-height:1.6";
+    govPanel.style.cssText = "background:#161b22;color:#f6f2e9;border:1px solid #e0b354;border-radius:6px;padding:14px;font-size:14px;line-height:1.6";
     document.body.appendChild(btn);
-    document.body.appendChild(govPanel);
-    btn.onclick = () => { govPanel.style.display = govPanel.style.display === "none" ? "block" : "none"; };
+    const govPage = document.getElementById("page-gov");
+    if (govPage) { const n = govPage.querySelector(".page-note"); if (n) n.remove(); govPage.prepend(govPanel); }
+    else document.body.appendChild(govPanel);
+    btn.onclick = () => { if (window.ttwPanel) window.ttwPanel.toggle("ttwGov"); };
   }
   function renderGov(cp) {
     if (!govPanel) return;
     govPanel.innerHTML =
-      `<strong>${cp.county}領地治理</strong><br>` + countdownText() +
+      `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><strong>${cp.county}領地治理</strong>` +
+      `<button type="button" data-panel-close aria-label="關閉" style="min-width:48px;min-height:48px;font-size:20px;font-weight:900;background:#f6f2e9;color:#161b22;border:0;border-radius:10px;cursor:pointer;flex:none">✕</button></div>` +
+      countdownText() +
       `領地 ${cp.territory} 區：核心 ${cp.core}・邊境 ${cp.border}・飛地 ${cp.exclave}<br>` +
-      `縣市金庫 ${cp.treasury} 金幣，每日維護 ${cp.dailyCost}（領地越多維護越高，付不起邊境衰弱）<br>` +
-      (cp.fullCounties.length ? `已治理整縣市：${cp.fullCounties.join("、")}（守軍回補 +10%）<br>` : "") +
-      (cp.allies.length ? `盟友：${cp.allies.join("、")}<br>` : "") +
-      `<span style="opacity:.8">飛地跟主領地不相連，補給線中斷、回補減半；連成一片才守得住。</span>` +
+      `縣市金庫 ${cp.treasury} 金幣・每日維護 ${cp.dailyCost}<br>` +
+      `<details style="margin-top:6px"><summary style="min-height:44px;display:flex;align-items:center;cursor:pointer">治理說明</summary>` +
+      `<span style="opacity:.85">領地越多維護越高，付不起邊境守軍衰弱。飛地跟主領地不相連，補給線中斷、回補減半；連成一片才守得住。` +
+      (cp.fullCounties.length ? `已治理整縣市：${cp.fullCounties.join("、")}（守軍回補 +10%）。` : "") +
+      (cp.allies.length ? `盟友：${cp.allies.join("、")}。` : "") + `</span></details>` +
       `<div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">` +
-      `<button type="button" id="ttwDeposit" style="min-height:44px;padding:0 14px;background:#b82920;color:#fff;border:0;border-radius:4px">存 50 金幣入金庫</button>` +
-      `<button type="button" id="ttwAbandon" style="min-height:44px;padding:0 14px;background:#333;color:#f6f2e9;border:1px solid #e0b354;border-radius:4px">放棄選取的邊境區</button>` +
-      `<button type="button" id="ttwGovernor" style="min-height:44px;padding:0 14px;background:#333;color:#f6f2e9;border:1px solid #e0b354;border-radius:4px">任選取區守將</button></div>`;
+      `<button type="button" id="ttwDeposit" style="min-height:48px;padding:0 14px;background:#b82920;color:#fff;border:0;border-radius:4px;white-space:nowrap">存 50 金幣入金庫</button>` +
+      `<button type="button" id="ttwAbandon" style="min-height:48px;padding:0 14px;background:#333;color:#f6f2e9;border:1px solid #e0b354;border-radius:4px;white-space:nowrap">放棄選取的邊境區</button>` +
+      `<button type="button" id="ttwGovernor" style="min-height:48px;padding:0 14px;background:#333;color:#f6f2e9;border:1px solid #e0b354;border-radius:4px;white-space:nowrap">任選取區守將</button></div>`;
+    govPanel.querySelector("[data-panel-close]").onclick = () => {
+      if (window.ttwPanel) window.ttwPanel.close();
+    };
     const sendMsg = o => { if (connected && ws && ws.readyState === 1) ws.send(JSON.stringify(o)); };
     govPanel.querySelector("#ttwDeposit").onclick = () => sendMsg({ type: "deposit", amount: 50 });
     govPanel.querySelector("#ttwAbandon").onclick = () => {

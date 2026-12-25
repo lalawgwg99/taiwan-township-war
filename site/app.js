@@ -1075,32 +1075,80 @@ function tick() {
   }
   renderPanel();
 }
-function openSheet(id) {
-  $("allyDrawer").hidden = id !== "allyDrawer";
-  $("inviteDrawer").hidden = id !== "inviteDrawer";
-  if (id === "inviteDrawer") renderInvite();
-  $("drawer").hidden = id !== "drawer";
-  $("info").hidden = id !== "info";
-  $("charDrawer").hidden = id !== "charDrawer";
-  $("scrim").hidden = !id;
-  if (id === "charDrawer") { renderChar(); renderQuestList(); }
+// 底部五分頁：戰場（地圖）/軍團/治理/聯盟/商店。非戰場頁是全頁專屬畫面，
+// 不再疊面板在地圖上；切頁不動地圖與戰鬥狀態，回戰場原樣繼續。
+const TAB_PAGES = { legion: "page-legion", gov: "page-gov", ally: "page-ally", shop: "page-shop" };
+const SHEET_TAB = { charDrawer: "legion", info: "legion", drawer: "gov", ttwGov: "gov",
+  allyDrawer: "ally", inviteDrawer: "ally", ttwShop: "shop" };
+let currentTab = "battle";
+// 把原抽屜搬進分頁容器（一次），分頁內全部攤開、不再疊面板
+(function mountTabPages() {
+  const move = (id, pageId) => {
+    const el = $(id), page = $(pageId);
+    if (el && page && el.parentNode !== page) { el.hidden = false; page.appendChild(el); }
+  };
+  move("charDrawer", "page-legion");
+  move("info", "page-legion");
+  move("drawer", "page-gov");
+  move("allyDrawer", "page-ally");
+  move("inviteDrawer", "page-ally");
+  const note = (pageId, text) => {
+    const page = $(pageId);
+    if (page && !page.querySelector(".page-note")) {
+      const p = document.createElement("p");
+      p.className = "page-note"; p.textContent = text;
+      page.prepend(p);
+    }
+  };
+  note("page-gov", "領地治理連線後顯示金庫、維護與守將；下方可選家鄉與看縣市排行。");
+  note("page-shop", "軍需商店連線後開放，金幣由伺服器結算。");
+})();
+function switchTab(tab) {
+  currentTab = tab;
+  Object.entries(TAB_PAGES).forEach(([t, pid]) => { $(pid).hidden = t !== tab; });
+  document.querySelectorAll(".tabbar button").forEach(b => {
+    const on = b.dataset.tab === tab;
+    b.classList.toggle("on", on);
+    if (on) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
+  });
+  $("scrim").hidden = true;
+  if (tab === "legion") { renderChar(); renderQuestList(); }
+  if (tab === "ally") renderInvite();
+  const page = TAB_PAGES[tab] && $(TAB_PAGES[tab]);
+  if (page) page.scrollTop = 0;
 }
-$("menuBtn").onclick = () => openSheet("drawer");
-$("allyBtn").onclick = () => openSheet("allyDrawer");
-$("inviteBtn").onclick = () => openSheet("inviteDrawer");
+document.querySelectorAll(".tabbar button").forEach(b => b.onclick = () => switchTab(b.dataset.tab));
+// 桌機側邊欄角色摘要同步
+setInterval(() => {
+  const n = $("sideCharName"), l = $("sideCharLine");
+  if (!n || !l) return;
+  n.textContent = $("charName").textContent;
+  l.textContent = `領地 ${$("land").textContent}・攻下 ${$("caps").textContent}・金幣 ${$("coins").textContent}`;
+}, 1000);
+// 舊面板入口相容：開某面板＝切到它所在分頁；關閉＝回戰場
+function openSheet(id) { switchTab(id ? (SHEET_TAB[id] || "battle") : "battle"); }
+window.ttwPanel = {
+  open: openSheet,
+  close: () => switchTab("battle"),
+  toggle: id => switchTab(currentTab === SHEET_TAB[id] ? "battle" : (SHEET_TAB[id] || "battle")),
+  isOpen: id => currentTab === SHEET_TAB[id],
+  switchTab,
+};
+$("menuBtn").onclick = () => switchTab("gov");
+$("allyBtn").onclick = () => switchTab("ally");
+$("inviteBtn").onclick = () => switchTab("ally");
 COUNTIES.forEach((c, i) => $("allyCounty").add(new Option(c.name, i)));
-$("charCard").onclick = () => openSheet("charDrawer");
-$("replayGuide").onclick = () => { openSheet(null); showGuide(); };
-$("infoBtn").onclick = () => openSheet("info");
-$("scrim").onclick = () => openSheet(null);
-document.querySelectorAll("[data-close]").forEach(b => b.onclick = () => openSheet(null));
-$("start").onclick = () => { openSheet(null); start(); };
+$("charCard").onclick = () => switchTab("legion");
+$("replayGuide").onclick = () => { switchTab("battle"); showGuide(); };
+$("infoBtn").onclick = () => switchTab("legion");
+$("scrim").onclick = () => switchTab("battle");
+document.querySelectorAll("[data-close]").forEach(b => b.onclick = () => switchTab("battle"));
+$("start").onclick = () => { switchTab("battle"); start(); };
 
 $("share").onclick = async () => {
   const mine = state ? state.owner.filter(o => o === player).length : 0;
   const home = TOWNS[homeIdx];
   const txt = `${home.county}${home.name}告急！我們${home.county}只剩 ${mine} 個鄉鎮，今晚八點開戰，快來幫忙守家鄉——點開就能玩，不用註冊。`;
-  openSheet(null);
   try {
     await navigator.clipboard.writeText(txt);
     say("求援文已複製，貼到 Threads 或 LINE 就能拉人。正式版會自動附上遊戲連結和戰況圖。");
@@ -1244,6 +1292,7 @@ function maybeClaimInviteReward() {
   renderChar(); renderSkills();
   $("inviteRewardText").textContent =
     `你完成第一場了！${from} 邀請你的獎勵到帳，${from} 也會得到同樣的獎勵。`;
+  openSheet(null);
   $("inviteReward").hidden = false;
   feed(`邀請獎勵到帳：金幣 +${INVITE_REWARD.coins}、補血包 +${INVITE_REWARD.heal}、加倍卡 +${INVITE_REWARD.boost}。`, "good", "系統");
   beep(1175, .3, "triangle"); buzz([80, 50, 80]);
@@ -1663,6 +1712,7 @@ function bossTick() {
 
 // --- onboarding guide / war start gate ---
 function showGuide() {
+  openSheet(null);
   $("guideCounty").textContent = COUNTIES[player].name;
   $("guideHome").textContent = TOWNS[homeIdx].name;
   const inv = $("guideInvite");

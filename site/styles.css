@@ -240,7 +240,7 @@ button.act:active{transform:scale(.95)}
 @keyframes splashlevel{0%{opacity:0}15%{opacity:1}82%{opacity:1}100%{opacity:0}}
 
 /* ===== 引導 ===== */
-.guide{position:absolute;inset:0;z-index:40;display:flex;align-items:center;justify-content:center;
+.guide{position:absolute;inset:0;z-index:80;display:flex;align-items:center;justify-content:center;
   background:rgba(6,14,26,.55);padding:16px}
 .guide[hidden]{display:none}
 .guide-card{background:var(--paper);border-radius:16px;padding:24px 22px;width:min(520px,100%)}
@@ -276,17 +276,17 @@ button.act:active{transform:scale(.95)}
 .castle.castle-up path{stroke:#ffd76a;stroke-width:1.5}
 
 /* ===== 抽屜浮層 ===== */
-.scrim{position:absolute;inset:0;z-index:30;background:rgba(6,14,26,.55)}
+.scrim{position:absolute;inset:0;z-index:70;background:rgba(6,14,26,.55)}
 .scrim[hidden]{display:none}
-.drawer{position:absolute;z-index:31;left:0;right:0;bottom:0;max-height:82dvh;overflow-y:auto;
+.drawer{position:absolute;z-index:71;left:0;right:0;bottom:0;max-height:70dvh;overflow-y:auto;
   background:var(--paper);border-top:1px solid var(--line);border-radius:16px 16px 0 0;
   padding:16px 16px calc(20px + env(safe-area-inset-bottom, 0px))}
 .drawer[hidden]{display:none}
 .drawer-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
 .drawer h2{font-size:19px;margin:0}
 .drawer h2:not(:first-child){margin-top:24px}
-.closebtn{min-width:44px;min-height:44px;font-size:17px;background:var(--card);color:var(--ink);
-  border:1px solid var(--line);border-radius:10px;cursor:pointer}
+.closebtn{min-width:48px;min-height:48px;font-size:20px;font-weight:900;background:var(--ink);color:var(--cream);
+  border:1px solid var(--ink);border-radius:10px;cursor:pointer;flex:none}
 .notice{color:var(--accent-ink);font-size:14.5px;font-weight:700;margin:12px 0 0}
 .field{display:block;font-size:13.5px;color:var(--muted);margin-top:12px}
 .field input,.field select{display:block;width:100%;min-height:48px;margin-top:5px;
@@ -367,4 +367,69 @@ button.share{background:transparent;color:var(--ink);border:1px solid var(--ink)
   .hurt.on{animation:none;opacity:.55}
   .town{transition:none}
   button.act:active{transform:none}
+}
+
+/* ===== 底部五分頁：戰場/軍團/治理/聯盟/商店 ===== */
+:root{--tabbar-h:calc(58px + env(safe-area-inset-bottom, 0px))}
+.tabbar{position:fixed;left:0;right:0;bottom:0;z-index:90;display:grid;grid-template-columns:repeat(5,1fr);
+  background:#101826;border-top:1px solid var(--hud-line);
+  padding-bottom:env(safe-area-inset-bottom, 0px)}
+.tabbar button{min-height:58px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;
+  background:none;border:none;border-top:3px solid transparent;color:#9fb2c6;
+  font-size:13px;font-weight:800;cursor:pointer}
+.tabbar button svg{width:22px;height:22px}
+.tabbar button.on{color:var(--gold);border-top-color:var(--gold);background:rgba(224,179,84,.1)}
+.tabpage{position:absolute;inset:0;bottom:var(--tabbar-h);z-index:65;overflow-y:auto;
+  background:var(--paper);overscroll-behavior:contain}
+.tabpage[hidden]{display:none}
+.tabpage .drawer{position:static;width:auto;max-height:none;overflow:visible;border:none;border-radius:0;
+  padding:16px 16px 28px}
+.tabpage .drawer + .drawer{border-top:8px solid #e7dcc4}
+.tabpage .closebtn,.tabpage [data-panel-close]{display:none}
+.tabpage #ttwShop,.tabpage #ttwGov{position:static!important;max-width:640px;margin:16px auto;
+  max-height:none!important;overflow:visible!important}
+.tabpage .page-note{padding:20px 16px;color:var(--muted);font-size:15px;line-height:1.6}
+/* 戰場 HUD 抬到分頁欄上方 */
+.avatar-cluster{bottom:calc(10px + var(--tabbar-h))}
+.skill-cluster{bottom:calc(12px + var(--tabbar-h))}
+.feed{bottom:calc(136px + var(--tabbar-h))}
+.msg{bottom:calc(182px + var(--tabbar-h))}
+.target-chip{bottom:calc(202px + var(--tabbar-h))}
+/* 戰場只留戰鬥 HUD：聯盟/邀請鈕、選家鄉/說明工具搬到分頁 */
+.quest-row,.maptools{display:none}
+.guide{z-index:95}
+@media (min-width:900px){
+  .avatar-cluster{bottom:calc(18px + var(--tabbar-h))}
+  .skill-cluster{bottom:calc(18px + var(--tabbar-h))}
+  .feed{bottom:calc(150px + var(--tabbar-h))}
+  .msg{bottom:calc(206px + var(--tabbar-h))}
+  .target-chip{bottom:calc(248px + var(--tabbar-h))}
+  .tabpage .drawer{max-width:720px;margin:0 auto}
+}
+
+/* ===== 雙端導覽：手機底部五分頁；電腦左側邊欄＋寬版內容 ===== */
+.tabbar-char{display:none}
+@media (min-width:900px){
+  :root{--sidebar-w:208px;--tabbar-h:0px}
+  .stage{left:var(--sidebar-w)}
+  .tabbar{top:0;bottom:0;right:auto;width:var(--sidebar-w);
+    display:flex;flex-direction:column;align-items:stretch;gap:4px;
+    border-top:none;border-right:1px solid var(--hud-line);padding:18px 12px}
+  .tabbar-char{display:block;padding:6px 10px 16px;border-bottom:1px solid var(--hud-line);margin-bottom:12px}
+  .tabbar-char strong{display:block;color:var(--cream);font-size:19px;line-height:1.3}
+  .tabbar-char span{display:block;color:#9fb2c6;font-size:13px;margin-top:3px}
+  .tabbar-char .side-note{color:var(--gold);font-weight:800}
+  .tabbar button{flex-direction:row;justify-content:flex-start;gap:12px;min-height:52px;
+    padding:0 14px;border-top:none;border-left:3px solid transparent;font-size:16px;text-align:left}
+  .tabbar button svg{width:24px;height:24px;flex:none}
+  .tabbar button.on{border-left-color:var(--gold)}
+  /* 非戰場頁寬版排版，不是手機放大 */
+  .tabpage{bottom:0}
+  .tabpage .drawer{max-width:880px;padding:28px 36px 40px}
+  .tabpage #ttwShop,.tabpage #ttwGov{max-width:880px;margin:28px auto}
+  .tabpage .page-note{max-width:880px;margin:0 auto;padding:28px 36px 0}
+  /* 戰場頁：地圖滿版＋右側戰況欄（目標牌/戰報/訊息靠右成欄） */
+  .target-chip{width:260px;right:18px;top:236px;bottom:auto}
+  .feed{left:auto;right:18px;width:260px;max-width:260px;bottom:calc(330px + var(--tabbar-h))}
+  .msg{left:auto;right:18px;width:260px;bottom:calc(290px + var(--tabbar-h))}
 }

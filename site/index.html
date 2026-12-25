@@ -134,11 +134,20 @@
     <button type="button" id="nameSave" class="share">儲存名字（改名冷卻 24 小時）</button>
     <h2 id="countyBoardTitle">本縣市貢獻榜</h2>
     <ol class="rank" id="countyBoard"></ol>
-    <p class="char-sub">全台個人榜連線版開放；縣市總榜在「選家鄉」抽屜。</p>
+    <p class="char-sub">全台個人榜連線版開放；縣市總榜在治理頁下方。</p>
     <h2>任務清單</h2>
     <ul class="quest-list" id="questList"></ul>
     <h2>背包</h2>
     <p class="char-sub" id="bagLine">補血包 0・攻擊加倍卡 0（在地圖下方快捷欄點了就用）</p>
+    <h2>軍階與帶兵</h2>
+    <p class="char-sub" id="legionLine">軍階依貢獻與出戰天數晉升，帶兵上限隨軍階增加（新兵 50 → 軍團長 1000）。連線後顯示你的兵力。</p>
+    <h2>技能</h2>
+    <ul class="rules">
+      <li>炮擊（Lv1）：對選取敵區一輪齊射。</li>
+      <li>補給（Lv2）：我方邊境全線回血。</li>
+      <li>護盾（Lv3）：家鄉短時間免疫攻擊。</li>
+      <li>技能在戰場頁右下圓鈕施放，冷卻秒數顯示在鈕上。</li>
+    </ul>
     <h2>稱號之路</h2>
     <p class="char-sub">新兵 → 守衛 → 守護者 → 領主 → 王者，升級自動晉升。</p>
   </aside>
@@ -262,7 +271,25 @@
     <button type="button" id="soundBtn" class="share" aria-pressed="false">音效關</button>
     <p class="src">地圖界線：內政部鄉鎮市區界線（政府資料開放平臺），經 taiwan-atlas（MIT）轉檔。縣市對戰純屬好玩，不代表地區優劣或政治立場。</p>
   </aside>
+  <!-- 分頁專屬畫面：非戰場頁全頁顯示，不疊在地圖上；內容由 app.js 把原抽屜搬入 -->
+  <section class="tabpage" id="page-legion" hidden aria-label="軍團"></section>
+  <section class="tabpage" id="page-gov" hidden aria-label="治理"></section>
+  <section class="tabpage" id="page-ally" hidden aria-label="聯盟"></section>
+  <section class="tabpage" id="page-shop" hidden aria-label="商店"></section>
 </main>
+
+<nav class="tabbar" aria-label="主分頁">
+  <div class="tabbar-char" aria-label="角色摘要">
+    <strong id="sideCharName">守護者</strong>
+    <span id="sideCharLine">領地 –・金幣 –</span>
+    <span class="side-note">每晚八點開戰・守家鄉</span>
+  </div>
+  <button type="button" data-tab="battle" class="on" aria-current="page"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20 L20 4 M14 4h6v6 M4 14v6h6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>戰場</button>
+  <button type="button" data-tab="legion"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18 M12 4l7 3-7 3" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>軍團</button>
+  <button type="button" data-tab="gov"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 21V8l8-5 8 5v13 M9 21v-6h6v6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>治理</button>
+  <button type="button" data-tab="ally"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="8" r="3.2" fill="none" stroke="currentColor" stroke-width="2.2"/><circle cx="16" cy="8" r="3.2" fill="none" stroke="currentColor" stroke-width="2.2"/><path d="M3 20c0-3 2.2-5 5-5s5 2 5 5 M11 20c0-3 2.2-5 5-5s5 2 5 5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>聯盟</button>
+  <button type="button" data-tab="shop"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16l-1.5 9h-13z M7 7a5 5 0 0 1 10 0" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>商店</button>
+</nav>
 
 <script src="data.js"></script>
 <script src="game-core.js"></script>
