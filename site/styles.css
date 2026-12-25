@@ -255,6 +255,25 @@ button.act:active{transform:scale(.95)}
 .guide-start{width:100%;min-height:60px;margin-top:10px;font-size:20px;font-weight:900;
   background:var(--accent);color:#fff;border:1px solid var(--accent);border-radius:12px;cursor:pointer}
 .guide-note{color:var(--muted);font-size:13px;text-align:center;margin:12px 0 0}
+.guide-invite{background:#fdf3d8;border-left:4px solid var(--gold);padding:10px 12px;
+  font-size:15.5px;font-weight:700;margin:12px 0 0;line-height:1.45}
+.reward-list{list-style:none;margin:14px 0 4px;padding:0}
+.reward-list li{font-size:19px;font-weight:900;padding:9px 2px;border-bottom:1px solid var(--line)}
+/* 邀請里程碑與招募標記 */
+.mile-bar{height:10px;background:#e7dcc4;margin-top:10px;overflow:hidden}
+.mile-bar i{display:block;height:100%;width:0;background:var(--gold);transition:width .3s}
+.mile-list{list-style:none;margin:8px 0 0;padding:0}
+.mile-list li{display:flex;gap:10px;align-items:baseline;padding:8px 2px;
+  border-bottom:1px solid var(--line);font-size:15px;color:var(--muted)}
+.mile-list li.done{color:var(--ink);font-weight:700}
+.mile-list .tag{flex:none;font-size:11.5px;font-weight:900;color:var(--accent-ink)}
+.mile-list li.done .tag{color:#8a6414}
+.recruit-tag{flex:none;font-size:11px;font-weight:900;color:#5c430f;background:var(--gold);
+  padding:2px 6px;border-radius:4px}
+#charName.gold-name{color:var(--gold);text-shadow:0 0 8px rgba(224,179,84,.65)}
+.badge.gold-ring{box-shadow:0 0 0 3px var(--gold),0 0 14px rgba(224,179,84,.8)}
+.castle.flag-up path:last-of-type{fill:#ffd76a}
+.castle.castle-up path{stroke:#ffd76a;stroke-width:1.5}
 
 /* ===== 抽屜浮層 ===== */
 .scrim{position:absolute;inset:0;z-index:30;background:rgba(6,14,26,.55)}

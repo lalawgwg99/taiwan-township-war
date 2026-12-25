@@ -520,7 +520,33 @@ let timer = null, botTimer = null, lastHitAt = 0, over = false;
 let combo = 0, lastComboAt = 0, frenzyUntil = -1, nextFrenzyAt = 60;
 let recoIdx = -1, soundOn = false, audioCtx = null, lastLand = -1;
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
-const defaultHome = TOWNS.findIndex(t => t.county === "高雄市" && t.name === "鳳山區");
+// 邀請落地：帶 inv/from/home 參數進站，預選邀請者的家鄉同隊。
+// 原型無法跨裝置驗證，獎勵先本地呈現，連線版由伺服器結算。
+const inviteLanding = (() => {
+  try {
+    const q = new URLSearchParams(location.search);
+    const code = (q.get("inv") || "").trim();
+    const home = parseInt(q.get("home"), 10);
+    if (!/^[A-Za-z0-9-]{4,24}$/.test(code)) return null;
+    if (!(home >= 0 && home < TOWNS.length)) return null;
+    const from = (q.get("from") || "鄉親").replace(/[<>&"']/g, "").slice(0, 10) || "鄉親";
+    return { code, from, home };
+  } catch (e) { return null; }
+})();
+let pendingInvite = inviteLanding;
+if (!pendingInvite) {
+  try {
+    const saved = JSON.parse(localStorage.getItem("ttw-invite-pending") || "null");
+    if (saved && /^[A-Za-z0-9-]{4,24}$/.test(saved.code) &&
+        saved.home >= 0 && saved.home < TOWNS.length) pendingInvite = saved;
+  } catch (e) { /* private mode */ }
+}
+if (pendingInvite) {
+  try { localStorage.setItem("ttw-invite-pending", JSON.stringify(pendingInvite)); }
+  catch (e) { /* ignore */ }
+}
+const defaultHome = pendingInvite ? pendingInvite.home
+  : TOWNS.findIndex(t => t.county === "高雄市" && t.name === "鳳山區");
 setPicker(defaultHome);
 
 function say(s) { $("msg").textContent = s; }
@@ -997,7 +1023,9 @@ function start() {
   clearInterval(timer); clearInterval(botTimer); warRunning = false;
   let seen = false;
   try { seen = localStorage.getItem("ttw-guide-seen") === "1"; } catch (e) { /* private mode */ }
-  if (!seen) showGuide(); else beginWar();
+  // 帶邀請進站：就算看過引導也要先看到邀請橫幅，確認跟誰同隊
+  if (pendingInvite && pendingInvite.code === char.inviteCode) clearPendingInvite();
+  if (!seen || pendingInvite) showGuide(); else beginWar();
 }
 function tick() {
   if (over) return;
@@ -1049,6 +1077,8 @@ function tick() {
 }
 function openSheet(id) {
   $("allyDrawer").hidden = id !== "allyDrawer";
+  $("inviteDrawer").hidden = id !== "inviteDrawer";
+  if (id === "inviteDrawer") renderInvite();
   $("drawer").hidden = id !== "drawer";
   $("info").hidden = id !== "info";
   $("charDrawer").hidden = id !== "charDrawer";
@@ -1057,6 +1087,7 @@ function openSheet(id) {
 }
 $("menuBtn").onclick = () => openSheet("drawer");
 $("allyBtn").onclick = () => openSheet("allyDrawer");
+$("inviteBtn").onclick = () => openSheet("inviteDrawer");
 COUNTIES.forEach((c, i) => $("allyCounty").add(new Option(c.name, i)));
 $("charCard").onclick = () => openSheet("charDrawer");
 $("replayGuide").onclick = () => { openSheet(null); showGuide(); };
@@ -1110,7 +1141,8 @@ let protectedUntil = {}, nextAirdropAt = 75;
 let nextBossAt = 100, bossWarned = false, warRunning = false;
 const TITLES = [[8, "王者"], [5, "領主"], [3, "守護者"], [2, "守衛"], [1, "新兵"]];
 const char = { name: "守護者", lv: 1, exp: 0, coins: 0, heal: 1, boost: 0,
-               contrib: 0, daily: null, contribByTown: {}, nameChangedAt: 0, nameSet: false };
+               contrib: 0, daily: null, contribByTown: {}, nameChangedAt: 0, nameSet: false,
+               inviteCode: "", invites: 0, inviteClaimed: {} };
 try {
   const saved = JSON.parse(localStorage.getItem("ttw-char") || "null");
   if (saved) Object.assign(char, saved);
@@ -1127,6 +1159,95 @@ function daily() {
   return char.daily;
 }
 daily();
+
+// ---------- 邀請福利 ----------
+// 福利給面子與方便，不給攻擊力、不灌貢獻；招募榜與貢獻榜分開。
+// 原型無法跨裝置驗證朋友真的玩：邀請人數先本地呈現（連線版伺服器
+// 確認朋友完成第一場才結算），被邀者獎勵完成第一場後本地到帳呈現。
+const INVITE_REWARD = { coins: 100, heal: 2, boost: 1 };
+const INVITE_MILESTONES = [
+  [1, "稱號「招募者」＋專屬戰旗樣式"],
+  [3, "喊話支援冷卻 60 秒縮短為 40 秒"],
+  [5, "名字金框＋排行榜招募標記"],
+  [10, "家鄉主城旗幟升級外觀"],
+];
+if (!char.inviteCode) {
+  char.inviteCode = "tw" + Math.random().toString(36).slice(2, 8) +
+    Math.random().toString(36).slice(2, 5);
+  saveChar();
+}
+if (!char.inviteClaimed) char.inviteClaimed = {};
+function shoutCooldownSec() { return (char.invites || 0) >= 3 ? 40 : 60; }
+function inviteLink() {
+  const base = location.origin && location.origin !== "null"
+    ? location.origin + location.pathname
+    : location.href.split(/[?#]/)[0];
+  return `${base}?inv=${char.inviteCode}&from=${encodeURIComponent(char.name)}&home=${homeIdx}`;
+}
+function inviteText() {
+  const home = TOWNS[homeIdx];
+  return `我在守${home.name}，今晚八點開戰，點進來跟我同隊守${COUNTIES[player].name}——不用註冊，完成第一場我們各得金幣、補血包和加倍卡：${inviteLink()}`;
+}
+function clearPendingInvite() {
+  pendingInvite = null;
+  try { localStorage.removeItem("ttw-invite-pending"); } catch (e) { /* ignore */ }
+}
+function renderInvite() {
+  const linkEl = $("inviteLink");
+  if (!linkEl || typeof player !== "number") return;
+  linkEl.value = inviteLink();
+  const n = char.invites || 0;
+  $("inviteCountLine").textContent =
+    `已成功邀請 ${n} 人（朋友完成第一場才算，連線版伺服器結算）`;
+  $("inviteMileFill").style.width = Math.min(100, n / 10 * 100) + "%";
+  $("inviteMileList").innerHTML = INVITE_MILESTONES.map(([need, label]) =>
+    `<li class="${n >= need ? "done" : ""}"><span class="tag">邀 ${need} 人</span>` +
+    `<span>${label}</span><span class="rw">${n >= need ? "已解鎖" : `還差 ${need - n} 人`}</span></li>`
+  ).join("");
+  $("recruitBoard").innerHTML =
+    `<li class="me"><span class="n">1. ${char.name}（你）${n >= 1 ? "・招募者" : ""}</span>` +
+    `<span class="v">成功邀請 ${n} 人</span></li>` +
+    `<li><span class="n">全縣市招募排名</span><span class="v">連線版開放</span></li>`;
+}
+async function shareInvite(copyOnly) {
+  const txt = inviteText();
+  if (!copyOnly) {
+    try {
+      if (navigator.share) {
+        await navigator.share({ text: txt });
+        say("邀請已分享出去，朋友完成第一場你們各得獎勵！");
+        return;
+      }
+      throw new Error("no share");
+    } catch (e) { if (e && e.name === "AbortError") return; }
+  }
+  try {
+    await navigator.clipboard.writeText(txt);
+    say("邀請文已複製，貼到 Threads 或 LINE 揪朋友一起守家鄉！");
+  } catch (e) { say(txt); }
+}
+$("inviteShare").onclick = () => shareInvite(false);
+$("inviteCopy").onclick = () => shareInvite(true);
+$("inviteRewardOk").onclick = () => { $("inviteReward").hidden = true; };
+// 被邀者完成第一場（攻下任一鄉鎮或完成任務 1）→ 獎勵到帳呈現
+function maybeClaimInviteReward() {
+  if (!pendingInvite) return;
+  if (pendingInvite.code === char.inviteCode) { clearPendingInvite(); return; }
+  if (char.inviteClaimed[pendingInvite.code]) { clearPendingInvite(); return; }
+  const from = pendingInvite.from;
+  char.inviteClaimed[pendingInvite.code] = Date.now();
+  char.heal += INVITE_REWARD.heal;
+  char.boost += INVITE_REWARD.boost;
+  clearPendingInvite();
+  saveChar();
+  addCoins(INVITE_REWARD.coins);
+  renderChar(); renderSkills();
+  $("inviteRewardText").textContent =
+    `你完成第一場了！${from} 邀請你的獎勵到帳，${from} 也會得到同樣的獎勵。`;
+  $("inviteReward").hidden = false;
+  feed(`邀請獎勵到帳：金幣 +${INVITE_REWARD.coins}、補血包 +${INVITE_REWARD.heal}、加倍卡 +${INVITE_REWARD.boost}。`, "good", "系統");
+  beep(1175, .3, "triangle"); buzz([80, 50, 80]);
+}
 
 let splashTimer = null;
 function splash(text, kind) {
@@ -1184,6 +1305,8 @@ function renderCountyBoard() {
                 ...legions].sort((a, b) => b.contrib - a.contrib);
   el.innerHTML = rows.map((r, i) =>
     `<li class="${r.me ? "me" : ""}"><span class="n">${i + 1}. ${r.name}</span>` +
+    // 邀 5 人里程碑：排行榜招募標記（只標記，不灌貢獻）
+    (r.me && (char.invites || 0) >= 5 ? `<span class="recruit-tag">招募</span>` : "") +
     `<span class="v">貢獻 ${r.contrib}</span></li>`).join("");
 }
 function renderChar() {
@@ -1192,7 +1315,13 @@ function renderChar() {
   $("charBadge").style.background = COUNTIES[player].color;
   $("charBadge2").textContent = initial;
   $("charBadge2").style.background = COUNTIES[player].color;
-  $("charName").textContent = `${char.name}・${contribTitle()}`;
+  // 邀請里程碑外觀：邀1稱號招募者＋戰旗、邀5名字金框、邀10主城旗幟升級
+  const invN = char.invites || 0;
+  $("charName").textContent = `${char.name}・${contribTitle()}${invN >= 1 ? "・招募者" : ""}`;
+  $("charName").classList.toggle("gold-name", invN >= 5);
+  $("charBadge").classList.toggle("gold-ring", invN >= 5);
+  castle.classList.toggle("flag-up", invN >= 1);
+  castle.classList.toggle("castle-up", invN >= 10);
   $("charName2").textContent = char.name;
   $("charLv").textContent = "Lv" + char.lv;
   $("charTitle").textContent = titleOf(char.lv);
@@ -1207,6 +1336,7 @@ function renderChar() {
   $("bagLine").textContent =
     `補血包 ${char.heal}・攻擊加倍卡 ${char.boost}（在地圖下方快捷欄點了就用）`;
   $("coins").textContent = char.coins;
+  renderInvite();
 }
 const NAME_BLOCK = ["系統", "管理員", "官方", "admin", "幹", "靠北"];
 function validName(v) {
@@ -1341,12 +1471,13 @@ function onPlayerCapture(idx) {
     splash(`攻下${TOWNS[idx].name}！`);
   }
   saveChar(); renderChar(); renderSkills(); renderQuestList();
+  maybeClaimInviteReward(); // 攻下第一區＝完成第一場，邀請獎勵到帳
 }
 
 // --- 喊話支援：求援文分享＋遊戲內集結效果 ---
 async function shoutForHelp() {
   if (over || elapsed < shoutReadyAt) return;
-  shoutReadyAt = elapsed + 60;
+  shoutReadyAt = elapsed + shoutCooldownSec(); // 邀 3 人里程碑：60→40 秒
   rallyUntil = elapsed + 20;
   // 集結：邊境鄉鎮立刻補血，20 秒攻擊提升 1.5 倍
   let healed = 0;
@@ -1534,6 +1665,14 @@ function bossTick() {
 function showGuide() {
   $("guideCounty").textContent = COUNTIES[player].name;
   $("guideHome").textContent = TOWNS[homeIdx].name;
+  const inv = $("guideInvite");
+  if (pendingInvite && pendingInvite.code !== char.inviteCode &&
+      !char.inviteClaimed[pendingInvite.code]) {
+    inv.hidden = false;
+    inv.textContent = `${pendingInvite.from} 邀請你一起守${COUNTIES[player].name}！` +
+      `家鄉已預選${TOWNS[homeIdx].name}，站在邀請者戰區旁。` +
+      `完成第一場（攻下一個鄉鎮），你們各得金幣 100、補血包 2 個、加倍卡 1 張。`;
+  } else inv.hidden = true;
   $("guide").hidden = false;
   clearInterval(timer); clearInterval(botTimer); warRunning = false;
 }

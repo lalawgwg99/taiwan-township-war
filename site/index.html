@@ -28,6 +28,7 @@
     </div>
     <div class="quest-row">
       <button type="button" id="allyBtn" class="ally-btn" aria-label="聯盟（連線版開放）">聯盟<small>連線版</small></button>
+      <button type="button" id="inviteBtn" class="ally-btn" aria-label="邀請朋友拿福利">邀請<small>福利</small></button>
       <div class="rankmini" id="rankMini" aria-label="縣市排行榜前三名"></div>
     </div>
   </div>
@@ -98,6 +99,7 @@
   <div class="guide" id="guide" hidden role="dialog" aria-label="怎麼玩">
     <div class="guide-card">
       <h2>守住你的家鄉！</h2>
+      <p class="guide-invite" id="guideInvite" hidden></p>
       <ol class="guide-steps">
         <li><div><strong>你是<span id="guideCounty">高雄市</span>的守護者</strong><span>家鄉是<span id="guideHome">鳳山區</span>，地圖上閃紅框的是敵人</span></div></li>
         <li><div><strong>點紅框敵區就打</strong><span>血量打到 0 就變你的，還會掉金幣和寶物</span></div></li>
@@ -197,6 +199,42 @@
     </ul>
   </aside>
 
+  <!-- 邀請福利：給面子與方便，不給攻擊力、不灌貢獻 -->
+  <aside class="drawer" id="inviteDrawer" hidden aria-label="邀請朋友">
+    <div class="drawer-head">
+      <h2>邀請朋友一起守家鄉</h2>
+      <button type="button" class="closebtn" data-close aria-label="關閉">✕</button>
+    </div>
+    <p class="notice">朋友點你的連結進來、完成第一場，你們各得金幣 100、補血包 2 個、攻擊加倍卡 1 張。福利不給攻擊力，也不灌貢獻，公平不變。</p>
+    <label class="field">你的專屬邀請連結（朋友進來會預選跟你同家鄉）
+      <input id="inviteLink" readonly>
+    </label>
+    <button type="button" id="inviteShare" class="start">分享邀請給朋友</button>
+    <button type="button" id="inviteCopy" class="share">複製邀請文</button>
+    <h2>邀請里程碑</h2>
+    <p class="char-sub" id="inviteCountLine">已成功邀請 0 人</p>
+    <div class="mile-bar" aria-hidden="true"><i id="inviteMileFill"></i></div>
+    <ul class="mile-list" id="inviteMileList"></ul>
+    <h2>招募榜</h2>
+    <ol class="rank" id="recruitBoard"></ol>
+    <p class="char-sub">招募榜跟貢獻榜分開算，邀人多不代表貢獻高。全縣市招募排名連線版開放；現在是單人原型，邀請人數與獎勵由連線版伺服器正式結算，這裡先本地呈現。</p>
+  </aside>
+
+  <!-- 邀請獎勵到帳（原型本地呈現，連線版伺服器結算） -->
+  <div class="guide" id="inviteReward" hidden role="dialog" aria-label="邀請獎勵">
+    <div class="guide-card">
+      <h2>邀請獎勵到帳！</h2>
+      <p class="guide-invite" id="inviteRewardText"></p>
+      <ul class="reward-list">
+        <li>金幣 +100</li>
+        <li>補血包 +2</li>
+        <li>攻擊加倍卡 +1</li>
+      </ul>
+      <button type="button" id="inviteRewardOk" class="guide-start">收下，繼續打</button>
+      <p class="guide-note">單人原型先本地呈現你的獎勵；連線版由伺服器確認朋友完成第一場後，雙方一起正式結算。</p>
+    </div>
+  </div>
+
   <!-- 說明浮層：怎麼玩＋單人原型標示，預設不佔版面 -->
   <aside class="drawer" id="info" hidden aria-label="怎麼玩">
     <div class="drawer-head">
@@ -213,7 +251,8 @@
       <li>這一局 10 分鐘，時間到看誰的鄉鎮最多。正式版每晚八點開戰、連打 7 晚累積；不課金加倍，輸贏靠人多和手速。</li>
       <li>世界頻道是系統和電腦陣營的戰報，不是真人聊天。同鄉在線人數要等連線版開放，現在顯示的是遊戲內兵力。</li>
       <li>家鄉被攻陷別慌：任務會自動切成「搶回家鄉」，打家鄉傷害 1.5 倍，搶回有獎勵。領地全丟變流亡軍團，可從家鄉周邊反攻，傷害 3 倍。</li>
-      <li>喊話支援：把求援文分享給鄉親，遊戲內我方軍團也會集結，20 秒攻擊提升、邊境補血，冷卻 60 秒。</li>
+      <li>喊話支援：把求援文分享給鄉親，遊戲內我方軍團也會集結，20 秒攻擊提升、邊境補血，冷卻 60 秒（成功邀請 3 位朋友，冷卻縮短為 40 秒）。</li>
+      <li>邀請福利：左上「邀請」產生專屬連結，朋友完成第一場，雙方各得金幣、補血包、加倍卡；邀 1 人得稱號「招募者」、5 人名字金框、10 人主城旗幟升級。福利只給面子與方便，不給攻擊力、不灌貢獻；招募榜跟貢獻榜分開。原型先本地呈現，連線版由伺服器正式結算。</li>
       <li>平衡規則：電腦防守被久打會疲勞（回補變慢）；領地越多的縣市邊境守軍越薄；領地越少攻擊越痛（弱勢加成，亡國 3 倍）；剛攻下有 8 秒保護期；你不在操作時家鄉有離線護盾，不會被偷家。</li>
       <li>正式版每晚 20:00–22:00 是主戰場，非開戰時段傷害降低；現在是試玩模式，傷害正常不擋你玩。</li>
       <li>不用 GPS 定位：選家鄉就是選陣營，本季鎖定不能換，你人在外地出差照樣為家鄉打，貢獻全算家鄉縣市。換家鄉要等換季；本季硬換貢獻清零且不能再換。</li>
