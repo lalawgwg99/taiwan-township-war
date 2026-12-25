@@ -14,6 +14,23 @@ const MIN_BATCH_MS = 900;
 const PROTECTION_MS = 8000;
 const SHOUT_COOLDOWN_MS = 60000;
 const CONTRIB_CAP = 1000;
+// 軍階：累計貢獻＋出戰天數雙門檻，掛機不算（出戰日=當天有有效攻擊/防守）
+const RANKS = [
+  { name: "新兵", contrib: 0, days: 0, troops: 50 },
+  { name: "伍長", contrib: 50, days: 1, troops: 100 },
+  { name: "士官長", contrib: 150, days: 2, troops: 200 },
+  { name: "連長", contrib: 300, days: 3, troops: 350 },
+  { name: "營長", contrib: 600, days: 5, troops: 500 },
+  { name: "旅長", contrib: 1000, days: 7, troops: 700 },
+  { name: "師長", contrib: 1500, days: 10, troops: 850 },
+  { name: "軍團長", contrib: 2500, days: 14, troops: 1000 },
+];
+function rankOf(rec) {
+  let r = RANKS[0];
+  for (const k of RANKS) if ((rec.contrib||0) >= k.contrib && (rec.battleDays||[]).length >= k.days) r = k;
+  return r;
+}
+function taipeiDate() { return new Date(Date.now() + 8*3600e3).toISOString().slice(0,10); }
 const BASE_DMG = 12;
 
 function seasonId(now) {
@@ -115,6 +132,16 @@ export class WarRoom {
     }
   }
 
+  regenTroops(rec) {
+    const cap = rankOf(rec).troops;
+    const now = Date.now();
+    const gained = Math.floor((now - (rec.troopsAt || now)) / 60000) * Math.ceil(cap / 60); // full refill ~1h
+    rec.troops ??= cap;
+    if (gained > 0) { rec.troops = Math.min(cap, rec.troops + gained); rec.troopsAt = now; }
+    if (rec.troops > cap) rec.troops = cap;
+    return rec.troops;
+  }
+
   snapshotFor(sess) {
     this.applyRegen(Date.now());
     const oc = this.onlineCounts();
@@ -129,7 +156,10 @@ export class WarRoom {
              exp: (this.players[sess.token] || {}).exp || 0,
              titles: (this.players[sess.token] || {}).titles || [],
              items: (this.players[sess.token] || {}).items || {},
-             cosmetics: (this.players[sess.token] || {}).cosmetics || [] },
+             cosmetics: (this.players[sess.token] || {}).cosmetics || [],
+             rank: rankOf(this.players[sess.token] || {}).name,
+             troops: this.players[sess.token] ? this.regenTroops(this.players[sess.token]) : 0,
+             troopCap: rankOf(this.players[sess.token] || {}).troops },
       ranking: this.rankingOf(this.owner).slice(0, 5),
       serverTime: Date.now(),
     };
@@ -172,11 +202,11 @@ export class WarRoom {
     };
     // Season hometown lock: first home this season wins.
     const rec = this.players[token];
-    if (rec) { rec.coins ??= 50; rec.exp ??= 0; rec.titles ??= []; rec.items ??= { heal: 1, double: 0 }; rec.cosmetics ??= []; rec.nightly ??= 0; }
+    if (rec) { rec.coins ??= 50; rec.exp ??= 0; rec.titles ??= []; rec.items ??= { heal: 1, double: 0 }; rec.cosmetics ??= []; rec.nightly ??= 0; rec.battleDays ??= []; rec.troops ??= 50; rec.troopsAt ??= Date.now(); }
     if (rec && rec.season === this.season && rec.home !== home) {
       sess.home = rec.home; sess.faction = TOWNS[rec.home][1];
     } else if (!rec || rec.season !== this.season) {
-      this.players[token] = { name, home, season: this.season, contrib: 0, captures: {}, coins: 50, exp: 0, titles: [], items: { heal: 1, double: 0 }, cosmetics: [], nightly: 0, lastNightly: null };
+      this.players[token] = { name, home, season: this.season, contrib: 0, captures: {}, coins: 50, exp: 0, titles: [], items: { heal: 1, double: 0 }, cosmetics: [], nightly: 0, lastNightly: null, battleDays: [], troops: 50, troopsAt: Date.now() };
     } else {
       rec.name = name;
     }
@@ -266,7 +296,10 @@ export class WarRoom {
     const defTerritory = this.owner.filter(o => o === defender).length;
     if (!this.attackSince[idx] || now - this.lastHitAt[idx] > 4000) this.attackSince[idx] = now;
     const fatigue = now - this.attackSince[idx] > 30000 ? 0.35 : 1;
-    const healRate = 20 * Math.max(0, 1 - defendersOnline / 20)
+    const garrison = [...this.sessions.values()]
+      .filter(x => !x.spectator && x.home === idx)
+      .reduce((sum, x) => sum + Math.min(200, (this.players[x.token] || {}).troops || 0), 0);
+    const healRate = (20 * Math.max(0, 1 - defendersOnline / 20) + Math.min(10, garrison / 50))
       * Math.max(0.55, Math.min(1.15, 38 / Math.max(1, defTerritory))) * fatigue;
     if (this.lastHitAt[idx]) {
       const elapsed = Math.min(1, (now - this.lastHitAt[idx]) / 1000);
@@ -274,7 +307,17 @@ export class WarRoom {
     }
     this.lastHitAt[idx] = now;
 
-    let mult = 1;
+    // 軍團帶兵：攻城消耗兵力換傷害加成，封頂 +50%，老玩家不碾壓新人
+    if (rec) {
+      const d = taipeiDate();
+      rec.battleDays ??= [];
+      if (!rec.battleDays.includes(d)) rec.battleDays.push(d);
+      this.regenTroops(rec);
+      const spend = Math.min(rec.troops || 0, clicks * 2);
+      rec.troops -= spend;
+      var troopBonus = 1 + Math.min(0.5, spend / 100);
+    }
+    let mult = (typeof troopBonus === "number" ? troopBonus : 1);
     if (TOWNS[idx][1] === faction) mult *= 1.5;               // reclaim home county
     if (territory === 0) mult *= 3;                            // 亡國
     else if (territory < 38) mult *= 1 + (38 - territory) / 38 * 0.5; // weak-side
@@ -316,6 +359,7 @@ export class WarRoom {
     flag:   { price: 200, name: "戰旗外觀", cap: 1 },
     frame:  { price: 200, name: "頭像框", cap: 1 },
     shoutFx:{ price: 80,  name: "喊話特效", cap: 1 },
+    troops: { price: 40,  name: "補充兵力（每日上限3次）", cap: 99 },
   };
 
   handleBuy(ws, sess, msg) {
@@ -327,6 +371,17 @@ export class WarRoom {
       : (rec.cosmetics.includes(msg.item) ? 1 : 0);
     if (owned >= item.cap) return ws.send(JSON.stringify({ type: "reject", reason: "item-cap" }));
     if ((rec.coins || 0) < item.price) return ws.send(JSON.stringify({ type: "reject", reason: "no-coins" }));
+    if (msg.item === "troops") {
+      const d = taipeiDate();
+      if (rec.troopBuyDate !== d) { rec.troopBuyDate = d; rec.troopBuyCount = 0; }
+      if ((rec.troopBuyCount || 0) >= 3) return ws.send(JSON.stringify({ type: "reject", reason: "item-cap" }));
+      rec.troopBuyCount++;
+      rec.coins -= item.price;
+      this.regenTroops(rec);
+      rec.troops = Math.min(rankOf(rec).troops, (rec.troops || 0) + Math.ceil(rankOf(rec).troops / 2));
+      this.persist();
+      return ws.send(JSON.stringify({ type: "bought", item: "troops", coins: rec.coins, troops: rec.troops, troopCap: rankOf(rec).troops }));
+    }
     rec.coins -= item.price;
     if (msg.item === "heal" || msg.item === "double") rec.items[msg.item] = owned + 1;
     else if (msg.item === "rename") rec.renameCredit = (rec.renameCredit || 0) + 1;

@@ -50,6 +50,12 @@
         setLabel(spectator ? "連線版測試中・人數已滿先觀戰" : "連線版小規模測試中・真人對戰");
         setOnline(m.online);
         myCoins = (m.you && m.you.coins) || 0;
+        if (m.you && m.you.rank) {
+          const nm = document.getElementById("charName");
+          if (nm && !nm.textContent.includes("・")) nm.textContent += "・" + m.you.rank;
+          const on = document.querySelector(".online-soon");
+          if (on) on.textContent += `｜軍團兵力 ${m.you.troops}/${m.you.troopCap}`;
+        }
         shopUI();
         if (typeof feed === "function") {
           feed(spectator ? "連線成功，人數已滿，先觀戰。" : `連線成功！全台真人在線 ${m.online.total} 人。`, "good", "系統");
@@ -120,7 +126,7 @@
   // --- 軍需商店 UI (injected; server validates balance) ---
   const SHOP = [
     ["heal", "補血包", 30], ["double", "加倍卡", 50], ["rename", "改名一次", 100],
-    ["shoutFx", "喊話特效", 80], ["flag", "戰旗外觀", 200], ["frame", "頭像框", 200],
+    ["shoutFx", "喊話特效", 80], ["flag", "戰旗外觀", 200], ["frame", "頭像框", 200], ["troops", "補充兵力", 40],
   ];
   let myCoins = 0;
   function shopUI() {
