@@ -241,6 +241,22 @@ body.global-mode .mode-toggle{background:var(--gold);color:#161b22}
 .hall-cardbox{margin-top:14px}
 .hall-cardbox img{width:100%;height:auto;border-radius:12px}
 .hall-metrics{margin:14px 0 0;font-size:12.5px;line-height:1.6;color:#5a4a33}
+.hall-hr{border:0;border-top:1px solid var(--line);margin:20px 0 16px}
+.debate-topic{margin:6px 0 0;font-size:24px;line-height:1.35}
+#debateMap{width:100%;height:auto;margin-top:12px;background:#101a29;border-radius:12px}
+.debate-form{margin-top:14px;display:flex;flex-direction:column;gap:8px}
+.debate-form label{font-size:14px;font-weight:800}
+.debate-form select{min-height:48px;font-size:16px;padding:8px;border-radius:10px;
+  border:1px solid var(--line);background:#fff;color:var(--ink);width:100%;margin-top:6px}
+.debate-side{flex:1}
+.debate-side.picked{background:var(--accent)!important;color:#fff!important;border-color:var(--accent)!important}
+.debate-head{margin:18px 0 0;font-size:17px}
+.debate-pair{display:flex;flex-direction:column;gap:8px;margin-top:10px}
+.debate-pair button{min-height:56px;padding:10px 12px;font-size:15px;font-weight:800;
+  text-align:left;border-radius:12px;border:1px solid var(--line);background:#fff;
+  color:var(--ink);cursor:pointer;line-height:1.45}
+.debate-pair button small{display:block;font-size:12px;color:#5a4a33;font-weight:700}
+.debate-golden{margin:10px 0 0;padding-left:22px;font-size:14.5px;line-height:1.7}
 @media (min-width:900px){.more-menu{left:196px;right:auto;bottom:12px}
   .hall{left:188px}}
 .tabbar button.locked::after{content:"未解鎖";font-size:9px;font-weight:800;color:#c8b98a}

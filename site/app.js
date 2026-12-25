@@ -2185,6 +2185,155 @@ $("hallCardShare").onclick = async () => {
 };
 
 state = GameCore.createState(TOWNS);
+// ---------- 全台劃線：每日一題二選一（HTTP 投票，不用高頻 WS） ----------
+const DEBATE_API = "https://taiwan-township-war-room.lalawgwg99.workers.dev";
+let debateState = null, debateSide = 0, debateMode = "color";
+function debateToken() {
+  let tok = localStorage.getItem("ttw-token");
+  if (!tok) {
+    tok = "u" + Math.random().toString(36).slice(2) + Date.now().toString(36);
+    try { localStorage.setItem("ttw-token", tok); } catch (e) { /* ignore */ }
+  }
+  return tok;
+}
+TOWNS.forEach((t, i) => $("debateTown").add(new Option(t.county + t.name, i)));
+$("debateTown").value = String(homeIdx);
+function drawDebateMap() {
+  const canvas = $("debateMap"), ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#101a29"; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  const xs = TOWNS.map(t => t.x), ys = TOWNS.map(t => t.y);
+  const minX = Math.min(...xs), maxX = Math.max(...xs);
+  const minY = Math.min(...ys), maxY = Math.max(...ys);
+  const s = Math.min(canvas.width / (maxX - minX), canvas.height / (maxY - minY)) * 0.92;
+  const ox = (canvas.width - (maxX - minX) * s) / 2, oy = (canvas.height - (maxY - minY) * s) / 2;
+  TOWNS.forEach((t, i) => {
+    const info = debateState && debateState.towns[i];
+    let color = "#33465e";
+    if (info) {
+      if (debateMode === "quote") color = info.top ? (info.top.side === 0 ? "#e07b39" : "#3f8fd2") : "#33465e";
+      else color = info.a === info.b ? "#8a7a4a" : info.a > info.b ? "#e07b39" : "#3f8fd2";
+    }
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(ox + (t.x - minX) * s, oy + (t.y - minY) * s, Math.max(5, s * 12), 0, 7);
+    ctx.fill();
+  });
+}
+function renderDebate() {
+  if (!debateState) { drawDebateMap(); return; }
+  const { topic, counts, golden, topToday } = debateState;
+  $("debateTopic").textContent = `今日：${topic.a} vs ${topic.b}`;
+  $("debateSideA").textContent = `${topic.a}（${counts[0]} 人）`;
+  $("debateSideB").textContent = `${topic.b}（${counts[1]} 人）`;
+  $("debateSideA").classList.toggle("picked", debateSide === 0);
+  $("debateSideB").classList.toggle("picked", debateSide === 1);
+  const mine = debateState.towns[$("debateTown").value];
+  $("debateEmpty").textContent = mine && mine.top
+    ? `${TOWNS[$("debateTown").value].name}頭條：「${mine.top.text}」`
+    : "本區尚無宣言，來搶頭香。";
+  $("debateGolden").innerHTML = (golden && golden.length)
+    ? golden.map(g => `<li>${g.county}${g.town}「${g.text}」（${g.wins} 勝）</li>`).join("")
+    : "<li>金句榜還空著，明天換題後昨日勝句會上榜。</li>";
+  drawDebateMap();
+}
+async function loadDebate() {
+  try {
+    const r = await fetch(DEBATE_API + "/debate/state");
+    debateState = await r.json();
+  } catch (e) { debateState = null; }
+  renderDebate();
+  loadDebatePair();
+}
+async function loadDebatePair() {
+  const box = $("debatePair");
+  try {
+    const r = await fetch(DEBATE_API + "/debate/pair?token=" + encodeURIComponent(debateToken()));
+    const data = await r.json();
+    if (!data.pair) {
+      box.innerHTML = "<p class=\"hall-empty\">宣言還不夠配對，先留一句搶頭香。</p>";
+      return;
+    }
+    box.innerHTML = "";
+    data.pair.forEach(d => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.innerHTML = "";
+      b.appendChild(document.createTextNode(`「${d.text}」`));
+      const small = document.createElement("small");
+      small.textContent = `${d.county}${d.town}・${d.side === 0 ? debateState.topic.a : debateState.topic.b}・點我勝出`;
+      b.appendChild(small);
+      b.onclick = async () => {
+        const resp = await fetch(DEBATE_API + "/debate/vote", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ token: debateToken(), pairId: data.pairId, winnerId: d.id }),
+        });
+        const out = await resp.json();
+        if (out.state) { debateState = out.state; renderDebate(); }
+        else say("這組已經投過了，換下一組。");
+        loadDebatePair();
+      };
+      box.appendChild(b);
+    });
+  } catch (e) {
+    box.innerHTML = "<p class=\"hall-empty\">連不上伺服器，邊界審判暫停。</p>";
+  }
+}
+$("debateSideA").onclick = () => { debateSide = 0; renderDebate(); };
+$("debateSideB").onclick = () => { debateSide = 1; renderDebate(); };
+$("debateTown").onchange = renderDebate;
+$("debateModeColor").onclick = () => { debateMode = "color"; renderDebate(); };
+$("debateModeQuote").onclick = () => { debateMode = "quote"; renderDebate(); };
+$("debateSubmit").onclick = async () => {
+  const text = $("debateText").value.trim().slice(0, 15);
+  if (!text) { say("先寫一句 15 字內的嗆聲。"); return; }
+  if (!isCleanText(text)) { say("這句不能用：罵人、政治、歧視、網址、電話都不行。"); return; }
+  try {
+    const r = await fetch(DEBATE_API + "/debate/declare", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: debateToken(), town: +$("debateTown").value,
+        side: debateSide, text }),
+    });
+    const out = await r.json();
+    if (out.state) {
+      debateState = out.state; renderDebate(); loadDebatePair();
+      say("站隊成功！你的嗆聲已釘上地圖，晚上九點回來打仗。");
+    } else say(out.error === "bad-words" ? "這句被護欄擋下了，換一句。" : "送出失敗，稍後再試。");
+  } catch (e) { say("連不上伺服器，宣言沒送出。"); }
+};
+$("debateCardBtn").onclick = () => {
+  const canvas = document.createElement("canvas");
+  canvas.width = 1080; canvas.height = 1350;
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#101a29"; ctx.fillRect(0, 0, 1080, 1350);
+  ctx.fillStyle = "#e0b354"; ctx.font = "900 44px sans-serif";
+  ctx.fillText("全台劃線・文化邊界", 64, 96);
+  ctx.fillStyle = "#f4ead2"; ctx.font = "900 64px sans-serif";
+  const topic = debateState ? debateState.topic : { a: "肉燥飯", b: "滷肉飯" };
+  ctx.fillText(`${topic.a} vs ${topic.b}`, 64, 190);
+  ctx.font = "700 38px sans-serif"; ctx.fillStyle = "#c8d4e2";
+  ctx.fillText(debateState ? `${debateState.date}・${topic.a} ${debateState.counts[0]} 人／${topic.b} ${debateState.counts[1]} 人` : "", 64, 252);
+  const map = document.createElement("canvas");
+  map.width = 952; map.height = 700;
+  const keep = $("debateMap");
+  drawDebateMap();
+  ctx.drawImage(keep, 64, 290, 952, 700);
+  const top = debateState && debateState.topToday && debateState.topToday[0];
+  ctx.fillStyle = "#e0b354"; ctx.font = "900 44px sans-serif";
+  ctx.fillText(top ? `金句「${top.text}」— ${top.county}${top.town}` : "來搶頭香，留你的嗆聲", 64, 1080);
+  ctx.fillStyle = "#f4ead2"; ctx.font = "700 38px sans-serif";
+  ctx.fillText("白天吵題目・晚上 21:00 打仗", 64, 1160);
+  ctx.font = "600 32px sans-serif"; ctx.fillStyle = "#8fa3ba";
+  ctx.fillText("taiwan-township-war.pages.dev", 64, 1230);
+  canvas.toBlob(blob => {
+    cardBlob = blob;
+    $("hallCardImg").src = URL.createObjectURL(blob);
+    $("hallCardBox").hidden = false;
+    $("hallCardBox").scrollIntoView();
+    if (window.TTW_NET && window.TTW_NET.card) window.TTW_NET.card("make");
+  }, "image/png");
+};
+loadDebate();
+
 start();
 renderHall();
 { const r = svg.getBoundingClientRect(); lastMapSize = { w: r.width, h: r.height }; }

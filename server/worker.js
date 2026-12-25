@@ -172,6 +172,52 @@ export function focusTownAt(now = Date.now()) {
 }
 const SCORE_INTERVAL_MS = 10 * 60 * 1000; // 區・時：每 10 分鐘累積一次領地數
 
+// 《全台劃線：今晚就吵這題》每日一題，14 天固定題庫循環（避開政治族群題）。
+export const DEBATE_TOPICS = [
+  ["肉燥飯", "滷肉飯"], ["北部粽", "南部粽"], ["香菜加爆", "香菜滾開"],
+  ["南部就是甜", "甜是剛好"], ["騎車 10 分鐘算近", "騎車 10 分鐘算遠"],
+  ["豆花加花生", "豆花加珍珠"], ["夜市先吃鹹的", "夜市先吃甜的"],
+  ["冬天穿短袖", "冬天包緊緊"], ["手搖飲全糖", "手搖飲無糖"],
+  ["火鍋芋頭要煮爛", "火鍋芋頭不准下"], ["早餐吃飯糰", "早餐吃蛋餅"],
+  ["下雨騎車", "下雨搭車"], ["鹹酥雞加九層塔", "鹹酥雞原味就好"],
+  ["週末睡到自然醒", "週末早起出門玩"],
+];
+export function debateTopicAt(dateKey) {
+  const day = Math.floor(Date.parse(dateKey + "T00:00:00Z") / 86400e3);
+  const idx = ((day % 14) + 14) % 14;
+  return { idx, a: DEBATE_TOPICS[idx][0], b: DEBATE_TOPICS[idx][1], cycle: Math.floor(day / 14) };
+}
+// 分層均等抽樣：先抽縣市（不照留言量），縣市內挑曝光最少的宣言；
+// 第二句來自不同縣市、優先不同陣營。大縣市留言再多也不洗版。
+export function pickDebatePair(decls, rng = Math.random) {
+  const live = decls.filter(d => !d.hidden);
+  if (live.length < 2) return null;
+  const byCounty = new Map();
+  live.forEach(d => {
+    const c = TOWNS[d.town][1];
+    if (!byCounty.has(c)) byCounty.set(c, []);
+    byCounty.get(c).push(d);
+  });
+  const counties = [...byCounty.keys()];
+  const pickFrom = (county, preferSide) => {
+    let pool = byCounty.get(county);
+    if (preferSide !== undefined) {
+      const opp = pool.filter(d => d.side !== preferSide);
+      if (opp.length) pool = opp;
+    }
+    const minExp = Math.min(...pool.map(d => d.exposures || 0));
+    const least = pool.filter(d => (d.exposures || 0) === minExp);
+    return least[Math.floor(rng() * least.length)];
+  };
+  const c1 = counties[Math.floor(rng() * counties.length)];
+  const first = pickFrom(c1);
+  const others = counties.filter(c => c !== c1);
+  if (!others.length) return null;
+  const c2 = others[Math.floor(rng() * others.length)];
+  const second = pickFrom(c2, first.side);
+  return [first, second];
+}
+
 export class WarRoom {
   constructor(state, env) {
     this.state = state;
@@ -211,6 +257,7 @@ export class WarRoom {
         this.reservations = saved.reservations || null;
         this.metrics = saved.metrics || { nights: {} };
         this.declarationWall = saved.declarationWall || [];
+        this.debate = saved.debate || null;
       } else {
         // New season (or first run): settle previous season idempotently, reset map.
         let carried = {};
@@ -254,6 +301,7 @@ export class WarRoom {
         this.declarations = {};
         this.lastNight = null; this.reservations = null;
         this.metrics = { nights: {} }; this.declarationWall = [];
+        this.debate = null;
         this.settledSeason = saved ? saved.season : null;
         await this.persist();
       }
@@ -337,6 +385,7 @@ export class WarRoom {
       declarations: this.declarations,
       lastNight: this.lastNight, reservations: this.reservations,
       metrics: this.metrics, declarationWall: this.declarationWall,
+      debate: this.debate,
     });
   }
 
@@ -558,7 +607,8 @@ export class WarRoom {
       const prev = nights[keys[keys.indexOf(k) - 1]];
       const returned = prev && prev.players.length
         ? n.players.filter(t => prev.players.includes(t)).length : null;
-      return { date: k, players: n.players.length, cards: n.cards,
+      return { date: k, players: n.players.length,
+        debatePlayers: (n.debatePlayers || []).length, cards: n.cards,
         shares: n.shares, shareUsers: n.shareUsers.length,
         returnRate: returned === null ? null
           : Math.round(returned / Math.max(1, prev.players.length) * 100) };
@@ -570,6 +620,120 @@ export class WarRoom {
       this.reservations = { date: today, tokens: [], ips: [] };
     return { date: today, count: this.reservations.tokens.length,
       mine: sess ? this.reservations.tokens.includes(sess.token) : false };
+  }
+
+  debateToday() {
+    const today = taipeiDate();
+    if (!this.debate || this.debate.date !== today) {
+      const golden = this.debate
+        ? [...this.debate.decls].filter(d => !d.hidden)
+            .sort((a, b) => (b.wins || 0) - (a.wins || 0)).slice(0, 5)
+            .map(d => ({ town: TOWNS[d.town][0], county: COUNTIES[TOWNS[d.town][1]],
+              side: d.side, text: d.text, wins: d.wins || 0, date: this.debate.date }))
+        : (this.debateGolden || []);
+      this.debateGolden = golden;
+      this.debate = { date: today, decls: [], issued: {}, voted: {},
+        declRate: {}, voteRate: {}, nextId: 1 };
+      this.persist();
+    }
+    return this.debate;
+  }
+  debateState() {
+    const d = this.debateToday();
+    const topic = debateTopicAt(d.date);
+    const towns = {};
+    d.decls.filter(x => !x.hidden).forEach(x => {
+      const t = towns[x.town] || (towns[x.town] = { a: 0, b: 0, top: null });
+      // 翻色規則：站隊人數 + 勝場加權（勝句幫自己鄉鎮加權 0.5/勝）
+      t[x.side === 0 ? "a" : "b"] += 1 + (x.wins || 0) * 0.5;
+      if (!t.top || (x.wins || 0) > (t.top.wins || 0))
+        t.top = { text: x.text, side: x.side, wins: x.wins || 0 };
+    });
+    return { date: d.date, topic, towns,
+      counts: [d.decls.filter(x => !x.hidden && x.side === 0).length,
+               d.decls.filter(x => !x.hidden && x.side === 1).length],
+      golden: this.debateGolden || [],
+      topToday: [...d.decls].filter(x => !x.hidden)
+        .sort((a, b) => (b.wins || 0) - (a.wins || 0)).slice(0, 5)
+        .map(x => ({ town: TOWNS[x.town][0], county: COUNTIES[TOWNS[x.town][1]],
+          side: x.side, text: x.text, wins: x.wins || 0 })) };
+  }
+  async handleDebate(request, url) {
+    const json = (obj, status = 200) => new Response(JSON.stringify(obj),
+      { status, headers: { "Content-Type": "application/json", ...CORS } });
+    const d = this.debateToday();
+    const ipHash = url.searchParams.get("iph") || "unknown";
+    if (url.pathname === "/debate/state") return json(this.debateState());
+    if (url.pathname === "/debate/pair") {
+      const token = (url.searchParams.get("token") || "").slice(0, 64);
+      if (!token) return json({ error: "token" }, 400);
+      const pair = pickDebatePair(d.decls);
+      if (!pair) return json({ pair: null, reason: "not-enough" });
+      pair.forEach(x => x.exposures = (x.exposures || 0) + 1);
+      const pairId = pair.map(x => x.id).sort((a, b) => a - b).join("-") +
+        ":" + Math.random().toString(36).slice(2, 8);
+      d.issued[pairId] = { token, ids: pair.map(x => x.id), at: Date.now() };
+      // 清過期配對
+      for (const [k, v] of Object.entries(d.issued))
+        if (Date.now() - v.at > 3600e3) delete d.issued[k];
+      this.persist();
+      return json({ pairId, pair: pair.map(x => ({
+        id: x.id, town: TOWNS[x.town][0], county: COUNTIES[TOWNS[x.town][1]],
+        side: x.side, text: x.text })) });
+    }
+    if (request.method !== "POST") return json({ error: "method" }, 405);
+    let body = {};
+    try { body = await request.json(); } catch (e) { /* empty */ }
+    const token = String(body.token || "").slice(0, 64);
+    if (!token) return json({ error: "token" }, 400);
+    if (url.pathname === "/debate/declare") {
+      const town = body.town | 0, side = body.side === 1 ? 1 : 0;
+      const text = String(body.text || "").trim().slice(0, 15);
+      if (town < 0 || town >= N || !text) return json({ error: "bad" }, 400);
+      if (!isCleanText(text)) return json({ error: "bad-words" }, 400);
+      d.declRate[token] = (d.declRate[token] || 0) + 1;
+      d.declRate["ip:" + ipHash] = (d.declRate["ip:" + ipHash] || 0) + 1;
+      if (d.declRate[token] > 5 || d.declRate["ip:" + ipHash] > 10)
+        return json({ error: "rate-limit" }, 429);
+      // 一人一天一句，可改（舊的移除）
+      d.decls = d.decls.filter(x => x.token !== token);
+      const decl = { id: d.nextId++, town, side, text, token, ipHash,
+        wins: 0, losses: 0, exposures: 0, reports: [], hidden: false, at: Date.now() };
+      d.decls.push(decl);
+      const night = this.metricNight(taipeiDate());
+      night.debatePlayers = night.debatePlayers || [];
+      if (!night.debatePlayers.includes(token)) night.debatePlayers.push(token);
+      this.persist();
+      return json({ ok: true, id: decl.id, state: this.debateState() });
+    }
+    if (url.pathname === "/debate/vote") {
+      const issued = d.issued[body.pairId];
+      if (!issued || issued.token !== token) return json({ error: "bad-pair" }, 400);
+      if (d.voted[body.pairId]) return json({ error: "already-voted" }, 409);
+      const winnerId = body.winnerId | 0;
+      if (!issued.ids.includes(winnerId)) return json({ error: "bad-winner" }, 400);
+      d.voteRate[token] = (d.voteRate[token] || 0) + 1;
+      d.voteRate["ip:" + ipHash] = (d.voteRate["ip:" + ipHash] || 0) + 1;
+      if (d.voteRate[token] > 50 || d.voteRate["ip:" + ipHash] > 100)
+        return json({ error: "rate-limit" }, 429);
+      d.voted[body.pairId] = token;
+      issued.ids.forEach(id => {
+        const decl = d.decls.find(x => x.id === id);
+        if (decl) { if (id === winnerId) decl.wins++; else decl.losses++; }
+      });
+      this.persist();
+      return json({ ok: true, state: this.debateState() });
+    }
+    if (url.pathname === "/debate/report") {
+      const decl = d.decls.find(x => x.id === (body.id | 0));
+      if (!decl || decl.hidden) return json({ ok: true, hidden: true });
+      decl.reports = decl.reports || [];
+      if (!decl.reports.includes(token)) decl.reports.push(token);
+      if (decl.reports.length >= 3) decl.hidden = true;
+      this.persist();
+      return json({ ok: true, reports: decl.reports.length, hidden: decl.hidden });
+    }
+    return json({ error: "not-found" }, 404);
   }
 
   snapshotFor(sess) {
@@ -626,6 +790,7 @@ export class WarRoom {
     await this.refreshWeather();
     this.settleNightly();
     const url = new URL(request.url);
+    if (url.pathname.startsWith("/debate/")) return this.handleDebate(request, url);
     if (url.pathname === "/snapshot") {
       const oc = this.onlineCounts();
       return new Response(JSON.stringify({
@@ -1435,6 +1600,11 @@ export default {
         ctx.waitUntil(cache.put(cacheKey, resp.clone()));
       }
       return resp;
+    }
+    if (url.pathname.startsWith("/debate/")) {
+      const u = new URL(request.url);
+      u.searchParams.set("iph", hashStr(request.headers.get("cf-connecting-ip") || "unknown"));
+      return stub.fetch(new Request(u, request));
     }
     if (url.pathname === "/ws" || url.pathname === "/health") {
       if (url.pathname === "/health") {

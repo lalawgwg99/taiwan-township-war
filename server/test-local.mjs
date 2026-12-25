@@ -5,7 +5,7 @@ import fs from "node:fs";
 const src = fs.readFileSync(new URL("./worker-src.js", import.meta.url), "utf8")
   .replace("__MAP_DATA__", fs.readFileSync(new URL("./map-data.json", import.meta.url), "utf8"));
 fs.writeFileSync("/tmp/worker-test.mjs", src);
-const { WarRoom, balanceMult, isCleanText, battlePhaseAt, focusTownAt } = await import("/tmp/worker-test.mjs");
+const { WarRoom, balanceMult, isCleanText, battlePhaseAt, focusTownAt, debateTopicAt, pickDebatePair, DEBATE_TOPICS } = await import("/tmp/worker-test.mjs");
 
 let assertCount = 0;
 function ok(cond, label) {
@@ -461,3 +461,71 @@ console.log("BATTLE ASSERTS DONE", process.exitCode ? "WITH FAILURES" : "ALL PAS
   ok(snapResp.status === 200 && snapJson.owner.length === 368, "觀戰snapshot可讀(邊緣快取10秒)");
 }
 console.log("SPECTATOR ASSERTS DONE", process.exitCode ? "WITH FAILURES" : "ALL PASS");
+
+// --- 15. 全台劃線：題庫/防刷/分層曝光/護欄/換題清空 ---
+{
+  ok(DEBATE_TOPICS.length === 14 && debateTopicAt("2026-12-25").a &&
+     debateTopicAt("2027-01-08").idx === debateTopicAt("2026-12-25").idx,
+     "14天題庫循環輪替");
+  const room = makeRoom(); await room.load();
+  room.weatherOverride = { at: Date.now(), byCounty: {} };
+  const post = async (path, body, ip="ipA") => {
+    const r = await room.fetch(new Request("https://x" + path + "?iph=" + ip,
+      { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body) }));
+    return { status: r.status, json: await r.json() };
+  };
+  const get = async path => {
+    const r = await room.fetch(new Request("https://x" + path));
+    return { status: r.status, json: await r.json() };
+  };
+  let r = await post("/debate/declare", { token:"d1", town:185, side:0, text:"鳳山肉燥飯最讚" });
+  ok(r.status === 200 && r.json.ok, "宣言上架");
+  r = await post("/debate/declare", { token:"d2", town:117, side:1, text:"幹你娘" });
+  ok(r.status === 400 && r.json.error === "bad-words", "宣言敏感詞伺服器擋");
+  await post("/debate/declare", { token:"d2", town:117, side:1, text:"屏東滷肉飯才是王" });
+  await post("/debate/declare", { token:"d3", town:291, side:0, text:"台北也吃肉燥" });
+  // pair + vote + repeat vote blocked
+  let pair = (await get("/debate/pair?token=voter1")).json;
+  ok(pair.pair && pair.pair.length === 2 && pair.pair[0].county !== pair.pair[1].county,
+    "配對兩句不同縣市");
+  r = await post("/debate/vote", { token:"voter1", pairId:pair.pairId, winnerId:pair.pair[0].id });
+  ok(r.status === 200, "投票成功");
+  r = await post("/debate/vote", { token:"voter1", pairId:pair.pairId, winnerId:pair.pair[0].id });
+  ok(r.status === 409, "同一配對不可重複投");
+  r = await post("/debate/vote", { token:"voter2", pairId:pair.pairId, winnerId:pair.pair[0].id });
+  ok(r.status === 400, "別人配對不能代投");
+  r = await post("/debate/vote", { token:"voter1", pairId:"fake:pair", winnerId:1 });
+  ok(r.status === 400, "偽造配對被擋");
+  // declare rate limit (script flood)
+  let limited = false;
+  for (let i=0;i<12;i++) {
+    const rr = await post("/debate/declare", { token:"spam"+i, town:185, side:0, text:"灌水句"+i }, "sameIP");
+    if (rr.status === 429) limited = true;
+  }
+  ok(limited, "同IP宣言灌水速率限制");
+  // report hide
+  const target = room.debate.decls.find(d=>d.token==="d3");
+  for (const tok of ["r1","r2","r3"])
+    r = await post("/debate/report", { token:tok, id:target.id });
+  ok(r.json.hidden === true, "3人檢舉下架");
+  // stratified exposure: 100 Kaohsiung decls vs 2 each other counties
+  const decls = [];
+  for (let i=0;i<100;i++) decls.push({ id:i, town:185, side:i%2, text:"高", exposures:0, hidden:false });
+  const otherTowns=[117,291,323,8,0,56,150,209];
+  otherTowns.forEach((town,k)=>{ for(let i=0;i<2;i++)
+    decls.push({ id:1000+k*10+i, town, side:i, text:"他", exposures:0, hidden:false }); });
+  let kaohsiungExposure=0, total=0;
+  let seed=42; const rng=()=>{ seed=(seed*1103515245+12345)%2147483648; return seed/2147483648; };
+  for (let i=0;i<200;i++){
+    const pr=pickDebatePair(decls,rng); if(!pr) continue;
+    pr.forEach(d=>{ d.exposures++; total++; if(d.town===185) kaohsiungExposure++; });
+  }
+  const share=kaohsiungExposure/total;
+  ok(share < 0.35, `分層曝光:高雄留言佔86%但曝光僅${Math.round(share*100)}%不洗版`);
+  // daily reset keeps golden only
+  room.debate.date = "2000-01-01";
+  const st = room.debateState();
+  ok(st.counts[0]+st.counts[1] === 0 && Array.isArray(st.golden), "換題清空昨日宣言只留金句榜");
+}
+console.log("DEBATE ASSERTS DONE", process.exitCode ? "WITH FAILURES" : "ALL PASS");

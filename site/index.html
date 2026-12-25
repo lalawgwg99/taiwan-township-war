@@ -321,6 +321,38 @@
       </div>
     </div>
     <p class="hall-metrics" id="hallMetrics"></p>
+
+    <hr class="hall-hr">
+    <p class="hall-kicker">全台劃線・今晚就吵這題</p>
+    <h3 class="debate-topic" id="debateTopic">今日題目載入中…</h3>
+    <p class="hall-sub">選鄉鎮、站隊、留 15 字嗆聲，5 秒完成。翻色規則：該鄉鎮站隊比例決定顏色，邊界審判勝句幫自己鄉鎮加權。</p>
+    <canvas id="debateMap" width="640" height="760" aria-label="文化邊界地圖"></canvas>
+    <div class="hall-actions">
+      <button type="button" id="debateModeColor" class="hall-primary">色塊模式</button>
+      <button type="button" id="debateModeQuote">金句模式</button>
+    </div>
+    <p class="hall-empty" id="debateEmpty">本區尚無宣言，來搶頭香。</p>
+    <div class="debate-form">
+      <label>你的鄉鎮 <select id="debateTown"></select></label>
+      <div class="hall-actions">
+        <button type="button" id="debateSideA" class="debate-side"></button>
+        <button type="button" id="debateSideB" class="debate-side"></button>
+      </div>
+      <div class="declare-row">
+        <input id="debateText" maxlength="15" placeholder="15 字嗆聲">
+        <button type="button" id="debateSubmit">站隊插旗</button>
+      </div>
+    </div>
+    <h4 class="debate-head">邊界審判：哪句比較嗆？</h4>
+    <div class="debate-pair" id="debatePair">
+      <p class="hall-empty">宣言還不夠配對，先留一句搶頭香。</p>
+    </div>
+    <h4 class="debate-head">金句榜（昨日）</h4>
+    <ol class="debate-golden" id="debateGolden"></ol>
+    <div class="hall-actions">
+      <button type="button" id="debateCardBtn">產生文化邊界圖卡</button>
+    </div>
+    <p class="hall-metrics">純屬遊戲，不代表任何地區立場，留言由玩家自行發布；敏感詞會被擋，3 人檢舉下架，每日換題清空昨日宣言只留金句榜。</p>
   </div>
 </section>
 
