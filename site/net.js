@@ -73,6 +73,12 @@
         spectator = !!m.spectator;
         state.owner = m.owner.slice();
         state.hp = m.hp.slice();
+        if (typeof protectedUntil !== "undefined" && Array.isArray(m.protected)) {
+          const nowS = typeof elapsed !== "undefined" ? elapsed : 0;
+          m.protected.forEach(p => {
+            protectedUntil[p.idx] = nowS + Math.max(0, Math.ceil((p.until - (m.serverTime || Date.now())) / 1000));
+          });
+        }
         if (typeof renderTowns === "function") renderTowns();
         if (typeof renderPanel === "function") renderPanel();
         setNetState(spectator ? "spectator" : "online");
@@ -107,7 +113,12 @@
         setOnline(m.online);
         (m.events || []).forEach(ev => {
           if (typeof feed !== "function") return;
-          if (ev.kind === "capture") feed(`${ev.to}的${ev.by}攻下${ev.town}（原屬${ev.from}）`, "info", "戰況");
+          if (ev.kind === "capture") {
+            feed(`${ev.to}的${ev.by}攻下${ev.town}（原屬${ev.from}）`, "info", "戰況");
+            if (typeof protectedUntil !== "undefined" && typeof ev.idx === "number" &&
+                typeof elapsed !== "undefined")
+              protectedUntil[ev.idx] = elapsed + 30;
+          }
           else if (ev.kind === "ally-formed") feed(`聯盟成立：${ev.members.join("＋")}，盟友互不攻擊。`, "good", "聯盟");
           else if (ev.kind === "ally-propose") feed(`${ev.from}提案與${ev.to}聯盟，投票期間停火，快去聯盟面板投票。`, "info", "聯盟");
           else if (ev.kind === "ally-rejected") feed(`${ev.from}與${ev.to}聯盟提案未通過。`, "info", "聯盟");

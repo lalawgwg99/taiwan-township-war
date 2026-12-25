@@ -32,13 +32,14 @@
   }
 
   // One hit by `faction` on town idx. Caller checks adjacency for attacks.
-  function applyHit(state, towns, faction, idx, dmg, homeIdx) {
+  function applyHit(state, towns, faction, idx, dmg, homeIdx, multOverride) {
     if (state.owner[idx] === faction) {
       var heal = idx === homeIdx ? Math.round(dmg * 1.5) : dmg;
       state.hp[idx] = Math.min(MAX_HP, state.hp[idx] + heal);
       return { type: "heal", idx: idx, hp: state.hp[idx] };
     }
-    var mult = towns[idx].c === faction ? 1.5 : 1; // reclaiming home-county land
+    var mult = typeof multOverride === "number" ? multOverride
+      : (towns[idx].c === faction ? 1.5 : 1); // reclaiming home-county land
     state.hp[idx] -= Math.round(dmg * mult);
     if (state.hp[idx] <= 0) {
       var from = state.owner[idx];

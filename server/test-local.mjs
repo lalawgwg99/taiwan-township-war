@@ -5,7 +5,7 @@ import fs from "node:fs";
 const src = fs.readFileSync(new URL("./worker-src.js", import.meta.url), "utf8")
   .replace("__MAP_DATA__", fs.readFileSync(new URL("./map-data.json", import.meta.url), "utf8"));
 fs.writeFileSync("/tmp/worker-test.mjs", src);
-const { WarRoom } = await import("/tmp/worker-test.mjs");
+const { WarRoom, balanceMult } = await import("/tmp/worker-test.mjs");
 
 let assertCount = 0;
 function ok(cond, label) {
@@ -308,3 +308,31 @@ console.log("WEATHER ASSERTS DONE", process.exitCode ? "WITH FAILURES" : "ALL PA
     `平原打進山區傷害-10% plain=${dmgPlain.toFixed(2)} mount=${dmgMount.toFixed(2)}`);
 }
 console.log("TERRAIN ASSERTS DONE", process.exitCode ? "WITH FAILURES" : "ALL PASS");
+
+// --- 10. balance mult + 30s protection ---
+{
+  ok(balanceMult(38, 38, true).mult === 1.5, "奪回故土1.5倍");
+  ok(balanceMult(3, 38, true).mult === 3, "瀕臨亡國(領地3)奪回自家縣市3倍");
+  ok(balanceMult(0, 38, true).mult === 3, "亡國3倍不與奪回疊加");
+  ok(balanceMult(38, 61, false).mult === 1.5, "打大帝國(對方61區)1.5倍");
+  ok(Math.abs(balanceMult(81, 38, false).mult - 0.7) < 1e-9, "自己81區擴張x0.7");
+  ok(balanceMult(81, 38, true).mult === 1.5, "自己81區奪回故土不遞減");
+  ok(balanceMult(3, 100, true).mult === 4.5, "瀕亡3x帝國1.5=4.5封頂");
+  ok(balanceMult(0, 100, true).mult === 4.5, "亡國3x帝國1.5封頂4.5不超");
+  const room = makeRoom(); await room.load();
+  const ws = await connect(room, "prot1", 185, "保護甲");
+  room.players.prot1.troops = 0;
+  const target = 186; // 大寮區, borders Kaohsiung
+  room.owner[target] = 1; room.hp[target] = 5;
+  await send(room, ws, { type: "hit", seq: 1, idx: target, count: 8 });
+  ok(room.owner[target] === 7, "攻下大寮");
+  const left = room.protectedUntil[target] - Date.now();
+  ok(left > 25000 && left <= 30000, `易主保護30秒 left=${left}ms`);
+  // enemy cannot hit back during protection
+  const ws2 = await connect(room, "prot2", 117, "保護乙"); // 屏東市 home, faction 1
+  room.players.prot2.troops = 0;
+  await send(room, ws2, { type: "hit", seq: 1, idx: target, count: 8 });
+  ok(last(ws2, "reject")?.reason === "protected" && room.owner[target] === 7,
+    "保護中敵方攻擊被擋");
+}
+console.log("BALANCE ASSERTS DONE", process.exitCode ? "WITH FAILURES" : "ALL PASS");

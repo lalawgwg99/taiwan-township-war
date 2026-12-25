@@ -14,7 +14,7 @@ const MAX_MSG_PER_10S = 30;                  // per-session message cap (hit bat
 const MAX_CLICKS_PER_SEC = 8;
 const MAX_BATCH = 32;
 const MIN_BATCH_MS = 900;
-const PROTECTION_MS = 8000;
+const PROTECTION_MS = 30000; // 易主保護 30 秒（單人/連線一致）
 const SHOUT_COOLDOWN_MS = 60000;
 const CONTRIB_CAP = 1000;
 // 領地後期：核心/邊境/飛地、維護成本、放棄冷卻、聯盟、邀請結算
@@ -111,6 +111,24 @@ const CORS = {
   "Access-Control-Allow-Methods": "GET,OPTIONS",
   "Access-Control-Allow-Headers": "Content-Type",
 };
+
+// 平衡倍率（單人 app.js 同規則）：奪回故土 1.5、瀕臨亡國（領地≤3）奪回自家
+// 縣市 3、亡國 3、弱勢遞增、打大帝國（對方領地>60）1.5、自己領地>80 擴張
+// 非故土 ×0.7。平衡倍率封頂 4.5（兵力/天氣/地形另計），不無限疊加。
+export function balanceMult(territory, defenderTerritory, isHomeCounty) {
+  let mult = 1; const reasons = [];
+  if (territory === 0) { mult = Math.max(mult, 3); reasons.push("亡國反攻 3 倍"); }
+  else if (isHomeCounty && territory <= 3) { mult = Math.max(mult, 3); reasons.push("瀕臨亡國，奪回自家縣市 3 倍"); }
+  else if (isHomeCounty) { mult = Math.max(mult, 1.5); reasons.push("奪回故土 1.5 倍"); }
+  if (territory > 0 && territory < 38 && !(isHomeCounty && territory <= 3)) {
+    const weak = 1 + (38 - territory) / 38 * 0.5;
+    if (weak > mult) { /* 弱勢與奪回取高，不疊加 */ }
+    mult = Math.max(mult, weak); reasons.push("弱勢加成");
+  }
+  if (defenderTerritory > 60) { mult *= 1.5; reasons.push("對方領地過大，你打它 1.5 倍"); }
+  if (territory > 80 && !isHomeCounty) { mult *= 0.7; reasons.push("我方領地過大，擴張傷害 ×0.7"); }
+  return { mult: Math.min(4.5, mult), reasons };
+}
 
 export class WarRoom {
   constructor(state, env) {
@@ -425,6 +443,8 @@ export class WarRoom {
              troopCap: rankOf(this.players[sess.token] || {}).troops },
       ranking: this.rankingOf(this.owner).slice(0, 5),
       countyPanel: this.countyPanel(sess.faction),
+      protected: this.protectedUntil
+        .map((until, idx) => ({ idx, until })).filter(p => p.until > Date.now()),
       seasonLabel: seasonLabel(this.season),
       seasonEndsAt: seasonEndsAt(this.season),
       weeklyEndsAt: weekEndsAt(Date.now()),
@@ -641,10 +661,8 @@ export class WarRoom {
     }
     const terrainAtk = (this.terrainOf(idx) === 1 && this.terrainOf(sess.home) === 0) ? 0.9 : 1; // 平原打進山區-10%
     const envF = Math.max(0.8, this.weatherFactor(idx) * terrainAtk); // 環境影響封頂-20%
-    let mult = (typeof troopBonus === "number" ? troopBonus : 1) * envF;
-    if (TOWNS[idx][1] === faction) mult *= 1.5;               // reclaim home county
-    if (territory === 0) mult *= 3;                            // 亡國
-    else if (territory < 38) mult *= 1 + (38 - territory) / 38 * 0.5; // weak-side
+    const bal = balanceMult(territory, defTerritory, TOWNS[idx][1] === faction);
+    let mult = (typeof troopBonus === "number" ? troopBonus : 1) * envF * bal.mult;
     this.hp[idx] -= BASE_DMG * clicks * mult;
     // Offline hometown shield: faction with zero real players online cannot
     // lose a registered player's hometown (border towns can still fall).

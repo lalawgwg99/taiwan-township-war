@@ -867,10 +867,14 @@ function renderPanel() {
     const chip = document.querySelector(".target-chip");
     chip.classList.toggle("own", own === player);
     chip.classList.toggle("enemy", own !== player);
+    const protLeft = protectionLeft(selected);
     $("selHp").textContent =
       (selected === homeIdx ? "家鄉・" : own === player ? "我方・" : "敵區・") +
       (own === player ? "守軍 " : "敵軍 ") + Math.round(state.hp[selected]) +
-      "・" + terrainTxt;
+      "・" + terrainTxt +
+      (protLeft > 0 ? `・保護中剩 ${protLeft} 秒` : "") +
+      (own !== player && balanceMultFor(selected).reasons.length
+        ? "・" + balanceMultFor(selected).reasons.join("、") : "");
     // Selected name sits below the town (arrow above, castle at centre);
     // home already has its own label, so no duplicate there.
     selLabel.style.display = selected === homeIdx ? "none" : "";
@@ -881,7 +885,10 @@ function renderPanel() {
     act.classList.toggle("heal", !over && own === player);
     if (over) { act.disabled = true; act.textContent = "結算"; }
     else if (own === player) { act.disabled = false; act.textContent = "補強"; }
-    else if (isMyAttackable(selected)) {
+    else if (isMyAttackable(selected) && protectionLeft(selected) > 0) {
+      act.disabled = true;
+      act.textContent = `保護中 ${protectionLeft(selected)}s`;
+    } else if (isMyAttackable(selected)) {
       act.disabled = false;
       act.textContent = combo >= 5 ? `攻擊 x${combo}` : "攻擊";
     } else { act.disabled = true; act.textContent = "打不到"; }
@@ -958,6 +965,10 @@ $("soundBtn").onclick = () => {
 
 function playerHit() {
   if (over || selected < 0) return;
+  if (state.owner[selected] !== player && protectionLeft(selected) > 0) {
+    say(`${TOWNS[selected].name}剛易主，保護中還剩 ${protectionLeft(selected)} 秒，先打別區。`);
+    return;
+  }
   lastActionAt = elapsed;
   const now = performance.now();
   if (now - lastHitAt < 125) return; // 每秒最多算 8 下，跟正式版同規則
@@ -966,11 +977,12 @@ function playerHit() {
   lastComboAt = now;
   state.clicks++;
   const frenzy = elapsed < frenzyUntil;
+  const bal = state.owner[selected] !== player ? balanceMultFor(selected) : { mult: 1 };
   const dmg = Math.round((12 + (char.lv - 1) * 2 + (combo >= 8 ? 3 : 0)) * (frenzy ? 2 : 1) *
-    (elapsed < rallyUntil ? 1.5 : 1) * (isExiled() ? 3 : weakMult()));
+    (elapsed < rallyUntil ? 1.5 : 1));
   const from = sourceTown(player, selected);
   const before = state.hp[selected];
-  const ev = GameCore.applyHit(state, TOWNS, player, selected, dmg, homeIdx);
+  const ev = GameCore.applyHit(state, TOWNS, player, selected, dmg, homeIdx, bal.mult);
   if (ev.type !== "heal") markAttacked(selected);
   // 防守貢獻：幫被打的邊境鄉鎮補血才算，純連點空打不算
   if (ev.type === "heal" && before < 80 &&
@@ -1030,6 +1042,27 @@ function weakMult() {
   const land = landCount();
   if (!land) return 1;
   return land < 38 ? 1 + (38 - land) / 38 * 0.5 : 1;
+}
+// 平衡倍率（與伺服器 balanceMult 同規則，封頂 4.5）：奪回故土 1.5、
+// 瀕臨亡國（領地≤3）奪回自家縣市 3、亡國 3、弱勢取高、打大帝國
+// （對方領地>60）1.5、自己領地>80 擴張非故土 ×0.7。
+function balanceMultFor(idx) {
+  const territory = landCount();
+  const defenderTerritory = state.owner.filter(o => o === state.owner[idx]).length;
+  const isHomeCounty = TOWNS[idx].c === player;
+  let mult = 1; const reasons = [];
+  if (territory === 0) { mult = 3; reasons.push("亡國反攻 3 倍"); }
+  else if (isHomeCounty && territory <= 3) { mult = 3; reasons.push("瀕臨亡國，奪回自家縣市 3 倍"); }
+  else if (isHomeCounty) { mult = 1.5; reasons.push("奪回故土 1.5 倍"); }
+  if (territory > 0 && territory < 38 && !(isHomeCounty && territory <= 3)) {
+    mult = Math.max(mult, weakMult()); reasons.push("弱勢加成");
+  }
+  if (defenderTerritory > 60) { mult *= 1.5; reasons.push("對方領地過大，你打它 1.5 倍"); }
+  if (territory > 80 && !isHomeCounty) { mult *= 0.7; reasons.push("我方領地過大，擴張傷害 ×0.7"); }
+  return { mult: Math.min(4.5, mult), reasons };
+}
+function protectionLeft(idx) {
+  return Math.max(0, Math.ceil((protectedUntil[idx] || 0) - elapsed));
 }
 // 領地越多邊境守軍越薄：防守回血依守方領地數遞減
 function spreadFactor(faction) {
@@ -1224,10 +1257,11 @@ $("start").onclick = () => { switchTab("battle"); start(); };
 $("share").onclick = async () => {
   const mine = state ? state.owner.filter(o => o === player).length : 0;
   const home = TOWNS[homeIdx];
-  const txt = `${home.county}${home.name}告急！我們${home.county}只剩 ${mine} 個鄉鎮，今晚八點開戰，快來幫忙守家鄉——點開就能玩，不用註冊。`;
+  const hpPct = Math.max(0, Math.round(state.hp[homeIdx]));
+  const txt = `${home.name}告急！剩 ${hpPct}% 血，我們${home.county}還有 ${mine} 個鄉鎮，今晚八點開戰，${home.county}人快來救——點開就能玩，不用註冊：${inviteLink()}`;
   try {
     await navigator.clipboard.writeText(txt);
-    say("求援文已複製，貼到 Threads 或 LINE 就能拉人。正式版會自動附上遊戲連結和戰況圖。");
+    say("求援文已複製（含專屬邀請連結），貼到 Threads 或 LINE 就能拉人。");
   } catch (e) { say(txt); }
 };
 
@@ -1573,7 +1607,7 @@ function updateGoalbar() {
 
 // --- loot on capture ---
 function onPlayerCapture(idx) {
-  protectedUntil[idx] = elapsed + 8; // 剛攻下有 8 秒保護，電腦軍團打不回來
+  protectedUntil[idx] = elapsed + 30; // 易主保護 30 秒（單人/連線一致），期間打不回來
   addContrib(10, idx);
   if (idx === homeIdx) {
     splash(`搶回家鄉${TOWNS[idx].name}了！`, "level");
@@ -1622,9 +1656,18 @@ async function shoutForHelp() {
   beep(880, .2, "triangle"); buzz(60);
   const home = TOWNS[homeIdx], mine = landCount();
   const homeLost = state.owner[homeIdx] !== player;
+  // 攻打方：家鄉淪陷看佔領者；還守著看接壤敵區裡領地最大的縣市。
+  const attacker = homeLost ? COUNTIES[state.owner[homeIdx]].name
+    : (() => {
+        const foes = [...new Set(home.nb.map(j => state.owner[j]).filter(o => o !== player))];
+        if (!foes.length) return "敵軍";
+        return COUNTIES[foes.sort((a, b) =>
+          state.owner.filter(o => o === b).length - state.owner.filter(o => o === a).length)[0]].name;
+      })();
+  const hpPct = Math.max(0, Math.round(state.hp[homeIdx]));
   const txt = homeLost
-    ? `家鄉被攻陷了！我是${char.name}，${home.county}${home.name}被敵軍佔領，我們只剩 ${mine} 個鄉鎮，${COUNTIES[player].name}的鄉親快來支援搶回家鄉——點開就能玩，不用註冊：${location.href}`
-    : `${home.county}${home.name}快守不住了，我是${char.name}，守軍只剩 ${Math.round(state.hp[homeIdx])}，我們${COUNTIES[player].name}還有 ${mine} 個鄉鎮，鄉親快來支援——點開就能玩，不用註冊：${location.href}`;
+    ? `${home.name}被攻陷了！${attacker}打進來了，我們${home.county}只剩 ${mine} 個鄉鎮，${home.county}人快來救，搶回家鄉——點開就能玩，不用註冊：${inviteLink()}`
+    : `${home.name}告急！${attacker}打進來了，剩 ${hpPct}% 血，${home.county}人快來救——點開就能玩，不用註冊：${inviteLink()}`;
   renderPanel();
   try {
     if (navigator.share) { await navigator.share({ text: txt }); say("求援文已分享出去，鄉親集結中！"); }
@@ -1646,8 +1689,13 @@ const SKILLS = [
       const target = (selected >= 0 && state.owner[selected] !== player &&
         isMyAttackable(selected)) ? selected : questIdx;
       if (target < 0) { say("炮擊要先選一個打得到的敵區，或先接任務目標。"); return false; }
+      if (protectionLeft(target) > 0) {
+        say(`${TOWNS[target].name}保護中還剩 ${protectionLeft(target)} 秒，炮擊先留著。`);
+        return false;
+      }
       select(target);
-      const ev = GameCore.applyHit(state, TOWNS, player, target, 45 + char.lv * 5, homeIdx);
+      const ev = GameCore.applyHit(state, TOWNS, player, target, 45 + char.lv * 5, homeIdx,
+        balanceMultFor(target).mult);
       if (ev.type !== "heal") markAttacked(target);
       // Barrage: shells rain in from every nearby friendly town.
       const guns = TOWNS.map((t, i) => i)
