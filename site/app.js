@@ -6,12 +6,13 @@ const NS = "http://www.w3.org/2000/svg";
 // ---------- build map ----------
 const g = document.createElementNS(NS, "g");
 svg.appendChild(g);
-FERRY.forEach(([a, b]) => {
+const ferryLines = FERRY.map(([a, b]) => {
   const line = document.createElementNS(NS, "line");
   line.setAttribute("x1", TOWNS[a].x); line.setAttribute("y1", TOWNS[a].y);
   line.setAttribute("x2", TOWNS[b].x); line.setAttribute("y2", TOWNS[b].y);
   line.setAttribute("class", "ferry");
   g.appendChild(line);
+  return { line, a, b };
 });
 const paths = TOWNS.map((t, i) => {
   const p = document.createElementNS(NS, "path");
@@ -124,7 +125,10 @@ function assignUnit(u) {
   // Mostly fight on the player's front so the warzone the camera watches
   // is alive; some distant fronts keep the whole island breathing.
   const mine = pairs.filter(([a, b]) => state.owner[a] === player || state.owner[b] === player);
-  const pool = mine.length && Math.random() < .78 ? mine : pairs;
+  // 戰區模式只看「誰打我」：部隊全派在我方邊境；全台模式才看各地混戰。
+  const pool = viewMode === "zone" ? mine
+    : (mine.length && Math.random() < .78 ? mine : pairs);
+  if (!pool.length) { u.el.style.display = "none"; return; }
   const [a, b] = pool[Math.floor(Math.random() * pool.length)];
   u.from = a; u.to = b; u.t = Math.random() * .5;
   u.speed = .16 + Math.random() * .14; // fraction of route per second
@@ -144,7 +148,11 @@ function ensureUnits() {
     units.push(u);
     assignUnit(u);
   }
-  units.forEach(u => { if (state.owner[u.from] === state.owner[u.to]) assignUnit(u); });
+  units.forEach(u => {
+    const stale = state.owner[u.from] === state.owner[u.to] ||
+      (viewMode === "zone" && state.owner[u.from] !== player && state.owner[u.to] !== player);
+    if (stale) assignUnit(u);
+  });
 }
 let lastUnitFrame = 0;
 function unitLoop(ts) {
@@ -156,6 +164,9 @@ function unitLoop(ts) {
   units.forEach(u => {
     if (!reducedMotion) u.t += u.speed * dt;
     if (u.t >= 1) { assignUnit(u); return; }
+    if (viewMode === "zone" && state.owner[u.from] !== player && state.owner[u.to] !== player) {
+      u.el.style.display = "none"; return;
+    }
     const a = TOWNS[u.from], b = TOWNS[u.to];
     // March most of the way, then hold and trade fire at the border.
     const prog = Math.min(u.t / .72, 1) * .82;
@@ -165,14 +176,14 @@ function unitLoop(ts) {
     const flip = b.x < a.x ? -1 : 1;
     u.el.setAttribute("transform", `translate(${x} ${y}) scale(${sc * flip} ${sc})`);
     const mz = u.el.querySelector(".muzzle");
-    if (mz) mz.setAttribute("opacity",
-      !reducedMotion && u.t > .72 && Math.random() < .3 ? .95 : 0);
+    if (mz) mz.setAttribute("opacity", 0); // 電腦只防守巡邏，不開火
   });
 }
 requestAnimationFrame(unitLoop);
 // Capture charge: a squad rushes from the attacking town into the captured one.
 function chargeFx(fromIdx, toIdx) {
   if (reducedMotion || fromIdx === null || fromIdx === toIdx) return;
+  if (viewMode === "zone" && !zoneSet.has(toIdx)) return;
   const a = TOWNS[fromIdx], b = TOWNS[toIdx];
   const sc = 1.75 / Math.sqrt(Math.max(view.k, .5));
   for (let n = 0; n < 6; n++) {
@@ -194,8 +205,68 @@ function hurtFlash() {
 }
 
 // ---------- view (pan / zoom) ----------
+// 戰區專注模式（預設）：只顯示我方領地＋接壤敵區＋往外一圈，鏡頭鎖在
+// 戰區附近；點「看全台戰況」才切全台混戰，再點「回我的戰區」回原位。
+let viewMode = "zone", savedZoneView = null;
+let zoneSet = new Set(), zoneBox = null;
+function computeZone() {
+  if (!state) return;
+  const mine = new Set(), ring1 = new Set(), ring2 = new Set();
+  TOWNS.forEach((t, i) => { if (state.owner[i] === player) mine.add(i); });
+  mine.forEach(i => TOWNS[i].nb.forEach(j => { if (!mine.has(j)) ring1.add(j); }));
+  ring1.forEach(i => TOWNS[i].nb.forEach(j => {
+    if (!mine.has(j) && !ring1.has(j)) ring2.add(j);
+  }));
+  zoneSet = new Set([...mine, ...ring1, ...ring2]);
+  // 家鄉、任務目標、Boss 目標永遠在顯示範圍內
+  [homeIdx, questIdx, bossTarget].forEach(i => { if (i >= 0) zoneSet.add(i); });
+  if (!mine.size && homeIdx >= 0) { // 流亡軍團：戰區以家鄉周邊為準
+    zoneSet.add(homeIdx);
+    TOWNS[homeIdx].nb.forEach(j => {
+      zoneSet.add(j);
+      TOWNS[j].nb.forEach(k => zoneSet.add(k));
+    });
+  }
+  const xs = [...zoneSet].map(i => TOWNS[i].x), ys = [...zoneSet].map(i => TOWNS[i].y);
+  zoneBox = { minx: Math.min(...xs), maxx: Math.max(...xs),
+              miny: Math.min(...ys), maxy: Math.max(...ys) };
+}
+function zoneMinK() {
+  const r = svg.getBoundingClientRect();
+  if (!zoneBox) return 0.2;
+  const bw = zoneBox.maxx - zoneBox.minx + 110, bh = zoneBox.maxy - zoneBox.miny + 110;
+  return Math.min(r.width / bw, r.height / bh) * 0.92;
+}
+function clampView() {
+  if (viewMode !== "zone" || !zoneBox) return;
+  const r = svg.getBoundingClientRect();
+  view.k = Math.max(zoneMinK(), Math.min(14, view.k));
+  // 鏡頭中心鎖在戰區範圍附近，一滑不會跑去看全台混戰
+  const cx = Math.max(zoneBox.minx - 45,
+    Math.min(zoneBox.maxx + 45, (r.width / 2 - view.x) / view.k));
+  const cy = Math.max(zoneBox.miny - 45,
+    Math.min(zoneBox.maxy + 45, (r.height / 2 - view.y) / view.k));
+  view.x = r.width / 2 - cx * view.k;
+  view.y = r.height / 2 - cy * view.k;
+}
+let viewAnim = null;
+function animateViewTo(target) {
+  cancelAnimationFrame(viewAnim);
+  if (reducedMotion) { view = { ...target }; applyView(); return; }
+  const from = { ...view }, t0 = performance.now(), dur = 450;
+  const step = now => {
+    const p = Math.min(1, (now - t0) / dur), e = 1 - Math.pow(1 - p, 3);
+    view = { x: from.x + (target.x - from.x) * e,
+             y: from.y + (target.y - from.y) * e,
+             k: from.k + (target.k - from.k) * e };
+    applyView();
+    if (p < 1) viewAnim = requestAnimationFrame(step);
+  };
+  viewAnim = requestAnimationFrame(step);
+}
 let view = { x: 0, y: 0, k: 1 };
 function applyView() {
+  clampView();
   g.setAttribute("transform", `translate(${view.x} ${view.y}) scale(${view.k})`);
   const fs = Math.max(6, 15 / Math.sqrt(Math.max(view.k, 0.35)));
   document.querySelectorAll(".county-label").forEach(el => el.style.fontSize = fs + "px");
@@ -207,23 +278,26 @@ function applyView() {
     Math.max(4.5, 7.2 / Math.sqrt(Math.max(view.k, 0.35))) + "px");
   if (typeof homeIdx === "number" && homeIdx >= 0) { placeHomeFlag(); placeCastle(); }
 }
-function fitBox(minx, miny, maxx, maxy) {
+function fitBox(minx, miny, maxx, maxy, animate) {
   const r = svg.getBoundingClientRect();
   const k = Math.min(r.width / (maxx - minx), r.height / (maxy - miny)) * 0.98;
-  view = { k, x: (r.width - (maxx + minx) * k) / 2, y: (r.height - (maxy + miny) * k) / 2 };
-  applyView();
+  const target = { k, x: (r.width - (maxx + minx) * k) / 2,
+                   y: (r.height - (maxy + miny) * k) / 2 };
+  if (animate) animateViewTo(target);
+  else { view = target; applyView(); }
 }
 function fit() { fitBox(0, 0, MAP_VIEW.w, MAP_VIEW.h); }
 // Default frame: main island + Penghu. Kinmen/Matsu are far west/north and would
 // shrink the main island to half the phone screen; 「全台」button shows everything.
-function fitMain() {
+function fitMain(animate) {
   const ts = TOWNS.filter(t => t.county !== "金門縣" && t.county !== "連江縣");
   const xs = ts.map(t => t.x), ys = ts.map(t => t.y);
-  fitBox(Math.min(...xs) - 70, Math.min(...ys) - 45, Math.max(...xs) + 55, Math.max(...ys) + 45);
+  fitBox(Math.min(...xs) - 70, Math.min(...ys) - 45, Math.max(...xs) + 55, Math.max(...ys) + 45, animate);
 }
 function zoomAt(cx, cy, factor) {
   const r = svg.getBoundingClientRect();
-  const k2 = Math.max(0.2, Math.min(14, view.k * factor));
+  const kMin = viewMode === "zone" ? zoneMinK() : 0.2;
+  const k2 = Math.max(kMin, Math.min(14, view.k * factor));
   const f = k2 / view.k;
   view.x = cx - (cx - view.x) * f;
   view.y = cy - (cy - view.y) * f;
@@ -231,22 +305,26 @@ function zoomAt(cx, cy, factor) {
   applyView();
   void r;
 }
-function zoomToTown(i, k) {
+function zoomToTown(i, k, instant) {
   const r = svg.getBoundingClientRect();
-  view.k = k || Math.max(view.k, 2.6);
+  const nk = k || Math.max(view.k, 2.6);
   // Centre in the visible map area: below topbar/goalbar/feed, above the dock,
   // so the target is never hidden under the bottom controls.
   let top = r.top + 70;
   const qw = document.querySelector(".quest-wrap");
   if (qw) top = Math.max(top, qw.getBoundingClientRect().bottom + 6);
   const bottom = r.bottom - 150; // avatar / target / skill clusters
-  view.x = r.width * (innerWidth >= 900 ? .5 : .44) - TOWNS[i].x * view.k;
-  view.y = (top + bottom) / 2 - r.top - TOWNS[i].y * view.k;
-  applyView();
+  const target = {
+    k: nk,
+    x: r.width * (innerWidth >= 900 ? .5 : .44) - TOWNS[i].x * nk,
+    y: (top + bottom) / 2 - r.top - TOWNS[i].y * nk,
+  };
+  if (instant) { view = target; applyView(); }
+  else animateViewTo(target);
 }
 // Minimap: whole-island situation at a glance; tap to see all of Taiwan,
 // tap again to dive back into the home warzone.
-let minimapGlobal = false, lastMinimapAt = 0;
+let lastMinimapAt = 0;
 function drawMinimap() {
   const cv = $("minimap");
   if (!cv || !state) return;
@@ -266,15 +344,41 @@ function drawMinimap() {
   ctx.strokeStyle = "#e0b354"; ctx.lineWidth = 2.5;
   ctx.strokeRect(vx, vy, vw, vh);
 }
-$("minimap").onclick = () => {
-  minimapGlobal = !minimapGlobal;
-  if (minimapGlobal) { fitMain(); $("minimapLabel").textContent = "點小地圖回戰區"; }
-  else { zoomToTown(homeIdx, warzoneK()); $("minimapLabel").textContent = "全台戰況"; }
-};
+function setMode(mode) {
+  if (mode === viewMode) return;
+  const btn = $("modeToggle");
+  if (mode === "global") {
+    savedZoneView = { ...view };
+    viewMode = "global";
+    document.body.classList.remove("zone-mode");
+    document.body.classList.add("global-mode");
+    btn.textContent = "回我的戰區";
+    btn.setAttribute("aria-pressed", "true");
+    renderTowns(null);
+    fitMain(true);
+    say("全台戰況：各地混戰都看得到。點「回我的戰區」回去專心打。");
+  } else {
+    viewMode = "zone";
+    document.body.classList.add("zone-mode");
+    document.body.classList.remove("global-mode");
+    btn.textContent = "看全台戰況";
+    btn.setAttribute("aria-pressed", "false");
+    computeZone();
+    if (selected >= 0 && !zoneSet.has(selected)) selected = homeIdx;
+    renderTowns(null); renderPanel();
+    if (savedZoneView) animateViewTo(savedZoneView);
+    else zoomToTown(homeIdx, warzoneK());
+    say("回到你的戰區，只看誰打你、你打誰。");
+  }
+  units.forEach(u => assignUnit(u));
+}
+$("minimap").onclick = () => setMode(viewMode === "zone" ? "global" : "zone");
+$("modeToggle").onclick = () => setMode(viewMode === "zone" ? "global" : "zone");
 function warzoneK() { return innerWidth >= 900 ? 2.9 : 3.4; }
 
 const pointers = new Map();
 let dragMoved = 0, lastPinch = 0, lastMid = null, downTown = null, downXY = null;
+const DRAG_PX = 10; // 手指微移不算拖地圖，超過 10px 才開始拖
 svg.addEventListener("pointerdown", e => {
   // Record the tapped town BEFORE setPointerCapture: capture retargets
   // pointerup to the <svg> itself, so e.target.dataset.i is lost there.
@@ -291,8 +395,9 @@ svg.addEventListener("pointermove", e => {
   pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
   if (pointers.size === 1) {
     const dx = e.clientX - prev.x, dy = e.clientY - prev.y;
-    dragMoved += Math.abs(dx) + Math.abs(dy);
-    if (dragMoved > 4) { view.x += dx; view.y += dy; applyView(); }
+    if (downXY) dragMoved = Math.max(dragMoved,
+      Math.hypot(e.clientX - downXY.x, e.clientY - downXY.y));
+    if (dragMoved > DRAG_PX) { cancelAnimationFrame(viewAnim); view.x += dx; view.y += dy; applyView(); }
   } else if (pointers.size === 2) {
     const [p1, p2] = [...pointers.values()];
     const d = Math.hypot(p1.x - p2.x, p1.y - p2.y);
@@ -311,18 +416,20 @@ svg.addEventListener("pointermove", e => {
   }
 });
 function endPointer(e) {
-  const wasTap = pointers.size === 1 && dragMoved <= 6;
+  const wasTap = pointers.size === 1 && dragMoved <= DRAG_PX;
   pointers.delete(e.pointerId);
   if (pointers.size < 2) { lastPinch = 0; lastMid = null; }
   if (wasTap && downTown !== null) {
     // Magnetic hit test: small townships are hard to tap, so a tap near an
     // attackable enemy snaps to it instead of selecting a dead-end town.
     let target = downTown;
+    if (viewMode === "zone" && !zoneSet.has(target)) target = null;
+    if (target === null) { if (pointers.size === 0) { dragMoved = 0; downTown = null; } return; }
     if (state && !over && state.owner[target] !== player &&
-        !GameCore.isAttackable(state, TOWNS, player, target) && downXY) {
+        !isMyAttackable(target) && downXY) {
       const r = svg.getBoundingClientRect();
       let best = -1, bestD = 48;
-      GameCore.attackable(state, TOWNS, player).forEach(i => {
+      myAttackable().forEach(i => {
         const sx = TOWNS[i].x * view.k + view.x + r.left;
         const sy = TOWNS[i].y * view.k + view.y + r.top;
         const d = Math.hypot(sx - downXY.x, sy - downXY.y);
@@ -416,10 +523,11 @@ function clockStr() {
   return `${mm}:${ss}`;
 }
 // Live war ticker (Plague Inc. news-headline trick): the war narrates itself.
-function feed(text, kind, tag) {
+function feed(text, kind, tag, scope) {
   const ul = $("feedList");
   const li = document.createElement("li");
-  if (kind) li.className = kind;
+  // scope "world" = 其他縣市互打，戰區模式不播（CSS 隱藏），切全台才看
+  li.className = [kind || "", scope === "world" ? "world" : ""].join(" ").trim();
   li.innerHTML = `<span class="t">${clockStr()}</span>`;
   li.appendChild(document.createTextNode(`[${tag || "戰況"}] ${text}`));
   ul.prepend(li);
@@ -448,7 +556,9 @@ function fxNode(el) {
   while (fxLayer.children.length > 42) fxLayer.firstChild.remove();
   return el;
 }
+function fxVisible(idx) { return viewMode === "global" || zoneSet.has(idx); }
 function impactFx(idx, color, dmgText, big) {
+  if (!fxVisible(idx)) return;
   const t = TOWNS[idx];
   paths[idx].classList.add("hitflash");
   setTimeout(() => paths[idx].classList.remove("hitflash"), reducedMotion ? 500 : 160);
@@ -490,6 +600,7 @@ function impactFx(idx, color, dmgText, big) {
   }
 }
 function attackFx(fromIdx, toIdx, color, dmgText, big) {
+  if (!fxVisible(toIdx)) return;
   if (reducedMotion || fromIdx === null || fromIdx === toIdx) {
     impactFx(toIdx, color, dmgText, big);
     return;
@@ -525,8 +636,29 @@ function sourceTown(faction, idx) {
   return nb.length ? nb[0] : null;
 }
 
+// 流亡軍團保底：領地全丟時可從家鄉與周邊任一區反攻，不會卡死。
+function isExiled() { return state && !state.owner.includes(player); }
+function myAttackable() {
+  if (isExiled()) return [homeIdx, ...TOWNS[homeIdx].nb];
+  return GameCore.attackable(state, TOWNS, player);
+}
+function isMyAttackable(i) {
+  return state.owner[i] !== player && myAttackable().includes(i);
+}
+// 兵力＝真實遊戲數據：我方守軍＝我方鄉鎮血量總和，敵軍＝接壤敵區血量總和。
+// （真人在線人數要等連線版，絕不填假數字冒充。）
+function forceCounts() {
+  let me = 0, foe = 0;
+  const atk = new Set(myAttackable());
+  TOWNS.forEach((t, i) => {
+    if (state.owner[i] === player) me += state.hp[i];
+    else if (atk.has(i)) foe += state.hp[i];
+  });
+  return { me, foe };
+}
+let rallyUntil = -1, shoutReadyAt = 0, lastActionAt = 0;
 function recommended() {
-  const atk = GameCore.attackable(state, TOWNS, player);
+  const atk = myAttackable();
   if (!atk.length) return -1;
   // Weak AND near home: a mountain-border town on the far side of the island
   // may be weakest on paper but a new player will never find it.
@@ -551,16 +683,23 @@ function townFill(i, atk) {
   return atk.has(i) ? mixColor(base, "#c22e22", .36) : mixColor(base, "#5d6a72", .62);
 }
 function renderTowns(changed) {
-  const atk = new Set(GameCore.attackable(state, TOWNS, player));
+  computeZone(); // 領地擴張，戰區範圍跟著長大
+  const atk = new Set(myAttackable());
   recoIdx = recommended();
   ensureQuest();
-  if (questIdx >= 0 && !over) {
+  const homeLost = state.owner[homeIdx] !== player;
+  const arrowIdx = homeLost ? homeIdx : questIdx;
+  if (arrowIdx >= 0 && !over) {
     questArrow.style.display = "";
-    questArrow.setAttribute("x", TOWNS[questIdx].x);
-    questArrow.setAttribute("y", TOWNS[questIdx].y - 16);
+    questArrow.textContent = homeLost ? "▼ 搶回家鄉" : "▼ 先打這個";
+    questArrow.setAttribute("x", TOWNS[arrowIdx].x);
+    questArrow.setAttribute("y", TOWNS[arrowIdx].y - 16);
   } else questArrow.style.display = "none";
+  castle.style.opacity = homeLost ? .35 : 1; // 主城淪陷變暗，搶回重新升起
   TOWNS.forEach((t, i) => {
-    paths[i].classList.toggle("atk", atk.has(i));
+    const fogged = viewMode === "zone" && !zoneSet.has(i);
+    paths[i].classList.toggle("fogged", fogged);
+    paths[i].classList.toggle("atk", !fogged && atk.has(i));
     paths[i].classList.toggle("reco", i === recoIdx);
     paths[i].classList.toggle("threat",
       state.owner[i] === player && state.hp[i] < 45 && t.nb.some(j => state.owner[j] !== player));
@@ -568,13 +707,18 @@ function renderTowns(changed) {
     paths[i].classList.toggle("boss-target", i === bossTarget && elapsed < bossUntil);
     paths[i].classList.toggle("protected", elapsed < (protectedUntil[i] || 0));
     townLabels[i].classList.toggle("front",
-      atk.has(i) || i === homeIdx || i === selected || i === questIdx);
+      !fogged && (atk.has(i) || i === homeIdx || i === selected || i === questIdx));
     if (changed && !changed.has(i) && i !== selected && !atk.has(i) && state.owner[i] !== player) return;
     paths[i].setAttribute("fill", townFill(i, atk));
     paths[i].classList.toggle("sel", i === selected);
     paths[i].classList.toggle("home", i === homeIdx);
   });
-  hatchLayer.innerHTML = [...atk].map(i => `<path d="${TOWNS[i].d}" fill="url(#hatch)"/>`).join("");
+  hatchLayer.innerHTML = [...atk]
+    .filter(i => viewMode === "global" || zoneSet.has(i))
+    .map(i => `<path d="${TOWNS[i].d}" fill="url(#hatch)"/>`).join("");
+  ferryLines.forEach(({ line, a, b }) => {
+    line.style.display = (viewMode === "zone" && !(zoneSet.has(a) && zoneSet.has(b))) ? "none" : "";
+  });
   if (units.length) ensureUnits();
   placeHomeFlag();
   const reco = $("reco");
@@ -593,6 +737,17 @@ function renderPanel() {
     }
     lastLand = mine;
   }
+  const fc = forceCounts();
+  $("forceMe").textContent = `我方守軍 ${Math.round(fc.me)}`;
+  $("forceFoe").textContent = `敵軍 ${Math.round(fc.foe)}`;
+  $("forceFill").style.width = (fc.me + fc.foe ? fc.me / (fc.me + fc.foe) * 100 : 50) + "%";
+  const shoutLeft = Math.ceil(shoutReadyAt - elapsed);
+  [$("shoutBtn"), $("alarmShout")].forEach(b => {
+    if (!b) return;
+    b.disabled = shoutLeft > 0 || over;
+    b.textContent = shoutLeft > 0 ? `喊話冷卻 ${shoutLeft}s` : "喊話支援";
+  });
+  $("alarmShout").classList.toggle("urgent", state.owner[homeIdx] !== player);
   $("caps").textContent = state.captures;
   $("coins").textContent = char.coins;
   updateGoalbar();
@@ -616,17 +771,19 @@ function renderPanel() {
     const t = TOWNS[selected], own = state.owner[selected];
     $("selName").textContent = t.county + t.name + (selected === homeIdx ? "（家鄉）" : "");
     $("selInfo").textContent = own === player
-      ? `我方領地，血量 ${state.hp[selected]}。點它或按住按鈕幫它補血。`
-      : `${COUNTIES[own].name}領地，血量 ${state.hp[selected]}。` +
-        (GameCore.isAttackable(state, TOWNS, player, selected)
-          ? "跟我方接壤，點它直接打！" : "沒跟我方接壤，先打下它旁邊的鄉鎮。");
+      ? `我方領地，守軍 ${Math.round(state.hp[selected])}。點它或按住按鈕幫它補血。`
+      : `${COUNTIES[own].name}領地，敵軍 ${Math.round(state.hp[selected])}。` +
+        (selected === homeIdx ? "這是你的家鄉，打它傷害 1.5 倍，搶回來！"
+          : isExiled() && isMyAttackable(selected) ? "流亡軍團反攻，傷害 3 倍，點它直接打！"
+          : isMyAttackable(selected)
+            ? "跟我方接壤，點它直接打！" : "沒跟我方接壤，先打下它旁邊的鄉鎮。");
     $("hpFill").style.width = state.hp[selected] + "%";
     selLabel.setAttribute("x", t.x); selLabel.setAttribute("y", t.y - 8);
     selLabel.textContent = t.name;
     const act = $("act");
     if (over) { act.disabled = true; act.textContent = "結算"; }
     else if (own === player) { act.disabled = false; act.textContent = "補血"; }
-    else if (GameCore.isAttackable(state, TOWNS, player, selected)) {
+    else if (isMyAttackable(selected)) {
       act.disabled = false;
       act.textContent = combo >= 5 ? `攻擊 x${combo}` : "攻擊";
     } else { act.disabled = true; act.textContent = "打不到"; }
@@ -642,23 +799,36 @@ function updateAlarm() {
     .filter(i => state.owner[i] === player && state.hp[i] < 20 &&
       TOWNS[i].nb.some(j => state.owner[j] !== player))
     .sort((a, b) => state.hp[a] - state.hp[b])[0];
-  if (!homeOwned) {
-    $("alarmText").textContent = `家鄉${TOWNS[homeIdx].name}被攻陷了，搶回來有 1.5 倍！`;
+  const skillHint = () => {
+    const shield = SKILLS.find(sk => sk.id === "shield");
+    const supply = SKILLS.find(sk => sk.id === "supply");
+    if (char.lv >= 3 && elapsed >= shield.readyAt) return "快開護盾！";
+    if (char.lv >= 2 && elapsed >= supply.readyAt) return "快用補給！";
+    return "喊話支援集結鄉親！";
+  };
+  if (isExiled()) {
+    $("alarmText").textContent = `領地全丟，流亡軍團集結！從${TOWNS[homeIdx].name}周邊反攻，傷害 3 倍！`;
+    alarm.hidden = false;
+  } else if (!homeOwned) {
+    $("alarmText").textContent = `家鄉${TOWNS[homeIdx].name}被攻陷了！搶回來傷害 1.5 倍，${skillHint()}`;
+    alarm.hidden = false;
+  } else if (homeHp < 30) {
+    $("alarmText").textContent = `家鄉${TOWNS[homeIdx].name}危急，守軍只剩 ${homeHp}！${skillHint()}`;
     alarm.hidden = false;
   } else if (homeHp < 60) {
-    $("alarmText").textContent = `家鄉${TOWNS[homeIdx].name}告急，血量只剩 ${homeHp}！`;
+    $("alarmText").textContent = `家鄉${TOWNS[homeIdx].name}告急，守軍只剩 ${homeHp}！`;
     alarm.hidden = false;
   } else if (weakest !== undefined) {
     const atkF = TOWNS[weakest].nb.map(j => state.owner[j]).find(o => o !== player);
     $("alarmText").textContent =
-      `${COUNTIES[atkF].name}正在打${TOWNS[weakest].name}，血量只剩 ${state.hp[weakest]}！`;
+      `${COUNTIES[atkF].name}正在打${TOWNS[weakest].name}，血量只剩 ${Math.round(state.hp[weakest])}！`;
     alarm.hidden = false;
   } else alarm.hidden = true;
   // Alarm sits under the clock (CSS), no JS pinning needed.
 }
 $("defendBtn").onclick = () => {
   let target = homeIdx;
-  if (state.owner[homeIdx] === player && state.hp[homeIdx] >= 60) {
+  if (!isExiled() && state.owner[homeIdx] === player && state.hp[homeIdx] >= 60) {
     const weak = TOWNS.map((t, i) => i)
       .filter(i => state.owner[i] === player && TOWNS[i].nb.some(j => state.owner[j] !== player))
       .sort((a, b) => state.hp[a] - state.hp[b])[0];
@@ -672,12 +842,12 @@ function select(i) { selected = i; renderTowns(new Set([i])); renderPanel(); }
 function tapTown(i) {
   select(i);
   if (over) return;
-  if (state.owner[i] === player || GameCore.isAttackable(state, TOWNS, player, i)) playerHit();
+  if (state.owner[i] === player || isMyAttackable(i)) playerHit();
 }
 $("reco").onclick = () => {
   if (recoIdx < 0) return;
   select(recoIdx); zoomToTown(recoIdx, 3.0);
-  say(`推薦目標：${TOWNS[recoIdx].county}${TOWNS[recoIdx].name}，血量 ${state.hp[recoIdx]}，點它或按住攻擊鈕連打。`);
+  say(`推薦目標：${TOWNS[recoIdx].county}${TOWNS[recoIdx].name}，血量 ${Math.round(state.hp[recoIdx])}，點它或按住攻擊鈕連打。`);
 };
 $("soundBtn").onclick = () => {
   soundOn = !soundOn;
@@ -688,6 +858,7 @@ $("soundBtn").onclick = () => {
 
 function playerHit() {
   if (over || selected < 0) return;
+  lastActionAt = elapsed;
   const now = performance.now();
   if (now - lastHitAt < 125) return; // 每秒最多算 8 下，跟正式版同規則
   lastHitAt = now;
@@ -695,10 +866,16 @@ function playerHit() {
   lastComboAt = now;
   state.clicks++;
   const frenzy = elapsed < frenzyUntil;
-  const dmg = (12 + (char.lv - 1) * 2 + (combo >= 8 ? 3 : 0)) * (frenzy ? 2 : 1);
+  const dmg = Math.round((12 + (char.lv - 1) * 2 + (combo >= 8 ? 3 : 0)) * (frenzy ? 2 : 1) *
+    (elapsed < rallyUntil ? 1.5 : 1) * (isExiled() ? 3 : weakMult()));
   const from = sourceTown(player, selected);
   const before = state.hp[selected];
   const ev = GameCore.applyHit(state, TOWNS, player, selected, dmg, homeIdx);
+  if (ev.type !== "heal") markAttacked(selected);
+  // 防守貢獻：幫被打的邊境鄉鎮補血才算，純連點空打不算
+  if (ev.type === "heal" && before < 80 &&
+      TOWNS[selected].nb.some(j => state.owner[j] !== player))
+    addContrib(1, selected);
   const dealt = ev.type === "heal" ? ev.hp - before : before - Math.max(ev.hp, 0);
   attackFx(from, selected, COUNTIES[player].color,
     ev.type === "heal" ? `+${dealt}` : `-${Math.max(dealt, 1)}`, ev.type === "capture");
@@ -706,7 +883,7 @@ function playerHit() {
   if (ev.type === "capture") {
     state.captures++;
     buzz(70);
-    feed(`你攻下${TOWNS[selected].county}${TOWNS[selected].name}！`, "good", "陣營");
+    feed(`${char.name}攻下${TOWNS[selected].county}${TOWNS[selected].name}！`, "good", "陣營");
     say(`攻下${TOWNS[selected].county}${TOWNS[selected].name}了！新接壤的敵區已經亮起來，下一個目標也換了。`);
     chargeFx(from, selected);
     onPlayerCapture(selected);
@@ -730,71 +907,53 @@ $("act").addEventListener("pointerdown", e => {
 $("act").addEventListener("contextmenu", e => e.preventDefault());
 $("act").addEventListener("click", e => { if (e.detail === 0) playerHit(); }); // keyboard
 
-// Computer legions: several fronts at once, map never sits still.
-function botVolley() {
-  if (over) return;
-  const fronts = Math.min(5 + Math.floor(elapsed / 30), 9);
-  const changed = new Set();
-  for (let n = 0; n < fronts; n++) {
-    const pairs = [];
-    TOWNS.forEach((t, i) => t.nb.forEach(j => {
-      if (state.owner[i] !== state.owner[j]) pairs.push([i, j]);
-    }));
-    if (!pairs.length) break;
-    const vsPlayer = pairs.filter(p => state.owner[p[1]] === player);
-    let pool = vsPlayer.length && Math.random() < .12 ? vsPlayer : pairs;
-    // Focus fire: half the time legions pile onto the weakest border towns,
-    // so towns actually fall and the map visibly changes colour.
-    if (Math.random() < .55)
-      pool = [...pool].sort((a, b) => state.hp[a[1]] - state.hp[b[1]]).slice(0, 14);
-    const [src, dst] = pool[Math.floor(Math.random() * pool.length)];
-    if (dst === homeIdx && elapsed < shieldUntil) continue; // 護盾免疫
-    if (elapsed < (protectedUntil[dst] || 0)) continue; // 剛易主保護期
-    const attacker = state.owner[src];
-    // Legions hit each other hard (map keeps changing) but pull punches on
-    // the player, so defending is tense rather than hopeless.
-    const dmg = state.owner[dst] === player
-      ? 7 + Math.floor(Math.random() * 6)
-      : 13 + Math.floor(Math.random() * 10);
-    const ev = GameCore.applyHit(state, TOWNS, attacker, dst, dmg, -1);
-    const nearPlayer = state.owner[dst] === player || ev.from === player ||
-      TOWNS[dst].nb.some(j => state.owner[j] === player);
-    if (nearPlayer || ev.type === "capture")
-      attackFx(src, dst, COUNTIES[attacker].color, null, ev.type === "capture");
-    if (ev.type === "capture") {
-      changed.add(dst);
-      if (ev.from === player) {
-        buzz([40, 40, 40]); hurtFlash();
-        if (dst === homeIdx) splash("家鄉被攻陷了！", "bad");
-        beep(196, .22, "sawtooth");
-        feed(`我方${TOWNS[dst].name}被${COUNTIES[ev.to].name}攻陷！`, "bad");
-        say(`${TOWNS[dst].county}${TOWNS[dst].name}被${COUNTIES[ev.to].name}攻陷了，看地圖上的紅色警報，點它奪回來！`);
-      } else if (ev.to !== player && Math.random() < .5) {
-        feed(`${COUNTIES[ev.to].name}攻下${TOWNS[dst].name}（原屬${COUNTIES[ev.from].name}）`);
-      }
-    }
-  }
-  // Boss event: the invading legion focus-fires its target town.
-  if (elapsed < bossUntil && bossTarget >= 0 && state.owner[bossTarget] === player &&
-      elapsed >= (protectedUntil[bossTarget] || 0) &&
-      !(bossTarget === homeIdx && elapsed < shieldUntil)) {
-    for (let n = 0; n < 2; n++) {
-      const ev = GameCore.applyHit(state, TOWNS, bossFaction, bossTarget,
-        6 + Math.floor(Math.random() * 6), -1);
-      attackFx(sourceTown(bossFaction, bossTarget), bossTarget,
-        COUNTIES[bossFaction].color, null, ev.type === "capture");
-      if (ev.type === "capture") {
-        changed.add(bossTarget);
-        buzz([40, 40, 40]);
-        feed(`強敵攻陷${TOWNS[bossTarget].name}！`, "bad", "系統");
-        break;
-      }
-    }
-  }
-  if (changed.size) renderTowns(changed);
-  renderPanel();
+// 電腦平衡規則：電腦永不主動攻擊、不擴張，只在被攻擊時防守。
+// 參數：玩家基準 DPS＝12 傷 × 5 下/秒＝60；電腦防守回血 20/秒＝33%，
+// 連打一定打得下來，只是多花幾下。連線版依真人數遞減（見 MULTIPLAYER-DESIGN.md）。
+const DEFENSE = { healPerSec: 20, tickMs: 420, adjacentPerTick: 2,
+                  activeWindowSec: 4, bossMultiplier: 2 };
+const attackedTowns = new Map(); // idx -> {at:最後被打, since:連續被打起點}
+function markAttacked(idx) {
+  const rec = attackedTowns.get(idx);
+  if (rec && elapsed - rec.at <= DEFENSE.activeWindowSec) rec.at = elapsed;
+  else attackedTowns.set(idx, { at: elapsed, since: elapsed });
 }
-
+// 弱勢加成：領地越少攻擊越痛（38 區為基準，亡國 3 倍另計）
+function weakMult() {
+  const land = landCount();
+  if (!land) return 1;
+  return land < 38 ? 1 + (38 - land) / 38 * 0.5 : 1;
+}
+// 領地越多邊境守軍越薄：防守回血依守方領地數遞減
+function spreadFactor(faction) {
+  const land = state.owner.filter(o => o === faction).length;
+  return Math.max(0.55, Math.min(1.15, 38 / Math.max(land, 1)));
+}
+function botVolley() { // 名稱保留，行為已改為純防守
+  if (over) return;
+  let defended = false;
+  for (const [idx, rec] of [...attackedTowns]) {
+    if (elapsed - rec.at > DEFENSE.activeWindowSec || state.owner[idx] === player) {
+      attackedTowns.delete(idx); continue;
+    }
+    // 防守體力上限：被連續久打回補變慢，30 秒後降到 35%
+    const stamina = Math.max(0.35, 1 - (elapsed - rec.since) / 30 * 0.65);
+    const mult = ((idx === bossTarget && elapsed < bossUntil) ? DEFENSE.bossMultiplier : 1) *
+      stamina * spreadFactor(state.owner[idx]);
+    const heal = Math.max(1, Math.round(DEFENSE.healPerSec * DEFENSE.tickMs / 1000 * mult));
+    if (state.hp[idx] < 100) {
+      state.hp[idx] = Math.min(100, state.hp[idx] + heal);
+      impactFx(idx, "#3ddc84", `守軍 +${heal}`, false);
+      defended = true;
+    }
+    // 增援接壤守軍（同陣營鄰鎮小幅回血）
+    TOWNS[idx].nb.forEach(j => {
+      if (state.owner[j] === state.owner[idx] && state.hp[j] < 100)
+        state.hp[j] = Math.min(100, state.hp[j] + DEFENSE.adjacentPerTick * mult);
+    });
+  }
+  if (defended) renderPanel();
+}
 function start() {
   homeIdx = +townSel.value;
   player = TOWNS[homeIdx].c;
@@ -808,13 +967,19 @@ function start() {
   frenzyUntil = -1; nextFrenzyAt = 60; lastLand = -1;
   questStep = 0; questIdx = -1; mainQuestIdx = 0;
   shieldUntil = -1; bossTarget = -1; bossUntil = -1; bossWarned = false;
+  rallyUntil = -1; shoutReadyAt = 0;
   nextBossAt = 100; homeHeldSince = 0; protectedUntil = {}; nextAirdropAt = 75;
   selected = homeIdx;
+  viewMode = "zone"; savedZoneView = null;
+  document.body.classList.add("zone-mode");
+  document.body.classList.remove("global-mode");
+  $("modeToggle").textContent = "看全台戰況";
+  $("modeToggle").setAttribute("aria-pressed", "false");
   $("feedList").innerHTML = "";
   fxLayer.innerHTML = "";
   renderTowns(null); renderPanel();
   ensureUnits(); placeCastle();
-  zoomToTown(homeIdx, warzoneK());
+  zoomToTown(homeIdx, warzoneK(), true);
   feed(`開戰！你是${COUNTIES[player].name}，守住${TOWNS[homeIdx].name}。`, "good", "系統");
   feed("紅框閃爍的是敵區，點下去直接打。", null, "系統");
   say(`開戰！你是${COUNTIES[player].name}，家鄉${TOWNS[homeIdx].name}。點閃紅框的敵區直接攻擊，按住攻擊鈕連打。`);
@@ -856,6 +1021,11 @@ function tick() {
   }
   checkMainQuests();
   renderSkills();
+  // 離線家鄉護盾（原型呈現）：60 秒沒操作視同離線，家鄉護盾亮起；
+  // 電腦本來就不主動攻擊，連線版規則是離線期間家鄉不可被攻陷。
+  const idleShield = elapsed - lastActionAt >= 60 && state.owner[homeIdx] === player;
+  $("homeShieldLine").textContent = idleShield ? "家鄉護盾開啟（離線保護）" : "";
+  paths[homeIdx].classList.toggle("shielded", idleShield || elapsed < shieldUntil);
   if (timeLeft <= 0) {
     over = true;
     clearInterval(timer); clearInterval(botTimer);
@@ -868,6 +1038,7 @@ function tick() {
   renderPanel();
 }
 function openSheet(id) {
+  $("allyDrawer").hidden = id !== "allyDrawer";
   $("drawer").hidden = id !== "drawer";
   $("info").hidden = id !== "info";
   $("charDrawer").hidden = id !== "charDrawer";
@@ -875,6 +1046,8 @@ function openSheet(id) {
   if (id === "charDrawer") { renderChar(); renderQuestList(); }
 }
 $("menuBtn").onclick = () => openSheet("drawer");
+$("allyBtn").onclick = () => openSheet("allyDrawer");
+COUNTIES.forEach((c, i) => $("allyCounty").add(new Option(c.name, i)));
 $("charCard").onclick = () => openSheet("charDrawer");
 $("replayGuide").onclick = () => { openSheet(null); showGuide(); };
 $("infoBtn").onclick = () => openSheet("info");
@@ -894,17 +1067,27 @@ $("share").onclick = async () => {
 };
 
 let lastMapSize = null;
+// 鎖定初始高度：iOS 工具列收合不讓 HUD 與鏡頭跳位；轉向才更新
+function lockAppHeight() {
+  document.documentElement.style.setProperty("--app-h", innerHeight + "px");
+}
+lockAppHeight();
+window.addEventListener("orientationchange", () => setTimeout(lockAppHeight, 60));
 window.addEventListener("resize", () => {
-  // Keep the current view centre and zoom; only the first load fits the map.
   const r = svg.getBoundingClientRect();
-  if (lastMapSize && (r.width !== lastMapSize.w || r.height !== lastMapSize.h)) {
+  // 高度小幅變化多半是 iOS 工具列收合：不重算中心，畫面完全不動。
+  // 寬度變化或高度大變（轉向/視窗縮放）才保持中心校正。
+  const bigChange = lastMapSize && (r.width !== lastMapSize.w ||
+    Math.abs(r.height - lastMapSize.h) > 150);
+  if (bigChange) {
+    if (Math.abs(r.height - lastMapSize.h) > 150) lockAppHeight();
     const cx = (lastMapSize.w / 2 - view.x) / view.k;
     const cy = (lastMapSize.h / 2 - view.y) / view.k;
     view.x = r.width / 2 - cx * view.k;
     view.y = r.height / 2 - cy * view.k;
     applyView();
+    lastMapSize = { w: r.width, h: r.height };
   }
-  lastMapSize = { w: r.width, h: r.height };
   if (state) { updateAlarm(); lastMinimapAt = 0; drawMinimap(); }
 });
 // ---------- MMO RPG layer ----------
@@ -917,7 +1100,7 @@ let protectedUntil = {}, nextAirdropAt = 75;
 let nextBossAt = 100, bossWarned = false, warRunning = false;
 const TITLES = [[8, "王者"], [5, "領主"], [3, "守護者"], [2, "守衛"], [1, "新兵"]];
 const char = { name: "守護者", lv: 1, exp: 0, coins: 0, heal: 1, boost: 0,
-               contrib: 0, daily: null };
+               contrib: 0, daily: null, contribByTown: {}, nameChangedAt: 0, nameSet: false };
 try {
   const saved = JSON.parse(localStorage.getItem("ttw-char") || "null");
   if (saved) Object.assign(char, saved);
@@ -962,13 +1145,44 @@ function addCoins(n) {
   const el = $("coins");
   el.classList.remove("pop"); void el.offsetWidth; el.classList.add("pop");
 }
+const CONTRIB_TITLES = [[600, "柱石"], [300, "功臣"], [150, "先鋒"], [50, "守衛"], [0, "鄉親"]];
+function contribTitle() { return CONTRIB_TITLES.find(([n]) => char.contrib >= n)[1]; }
+// 貢獻防刷：同一鄉鎮反覆攻防遞減（第 n 次 ×0.5^(n-1)）
+function addContrib(base, townIdx) {
+  let gain = base;
+  if (townIdx !== undefined && townIdx >= 0) {
+    const n = char.contribByTown[townIdx] || 0;
+    gain = Math.max(1, Math.round(base * Math.pow(0.5, n)));
+    char.contribByTown[townIdx] = n + 1;
+  }
+  char.contrib += gain;
+  saveChar();
+  return gain;
+}
+function renderCountyBoard() {
+  const el = $("countyBoard");
+  if (!el || !state) return;
+  $("countyBoardTitle").textContent = `${COUNTIES[player].name}貢獻榜`;
+  // 電腦軍團列：以邊境守軍兵力換算，標明是軍團，不冒充真人
+  const border = TOWNS.map((t, i) => i).filter(i =>
+    state.owner[i] === player && TOWNS[i].nb.some(j => state.owner[j] !== player));
+  const legions = border.slice(0, 4).map(i => ({
+    name: `${TOWNS[i].name}守軍（電腦軍團）`,
+    contrib: Math.round(state.hp[i] / 2), me: false,
+  }));
+  const rows = [{ name: `${char.name}（你）・${contribTitle()}`, contrib: char.contrib, me: true },
+                ...legions].sort((a, b) => b.contrib - a.contrib);
+  el.innerHTML = rows.map((r, i) =>
+    `<li class="${r.me ? "me" : ""}"><span class="n">${i + 1}. ${r.name}</span>` +
+    `<span class="v">貢獻 ${r.contrib}</span></li>`).join("");
+}
 function renderChar() {
   const initial = COUNTIES[player].name[0];
   $("charBadge").textContent = initial;
   $("charBadge").style.background = COUNTIES[player].color;
   $("charBadge2").textContent = initial;
   $("charBadge2").style.background = COUNTIES[player].color;
-  $("charName").textContent = char.name;
+  $("charName").textContent = `${char.name}・${contribTitle()}`;
   $("charName2").textContent = char.name;
   $("charLv").textContent = "Lv" + char.lv;
   $("charTitle").textContent = titleOf(char.lv);
@@ -978,23 +1192,38 @@ function renderChar() {
   $("charSub").textContent =
     `Lv${char.lv}・經驗 ${char.exp}/${expNeed(char.lv)}・攻擊力 ${12 + (char.lv - 1) * 2}`;
   $("charFaction").textContent =
-    `陣營：${COUNTIES[player].name}・貢獻 ${char.contrib}・金幣 ${char.coins}`;
+    `陣營：${COUNTIES[player].name}・貢獻 ${char.contrib}（${contribTitle()}）・金幣 ${char.coins}`;
+  renderCountyBoard();
   $("bagLine").textContent =
     `補血包 ${char.heal}・攻擊加倍卡 ${char.boost}（在地圖下方快捷欄點了就用）`;
   $("coins").textContent = char.coins;
 }
+const NAME_BLOCK = ["系統", "管理員", "官方", "admin", "幹", "靠北"];
+function validName(v) {
+  if (v.length < 2 || v.length > 10) return "名字要 2 到 10 個字。";
+  if (NAME_BLOCK.some(w => v.toLowerCase().includes(w))) return "這個名字不能用，換一個。";
+  return null;
+}
 $("nameSave").onclick = () => {
-  const v = $("nameInput").value.trim().slice(0, 10);
-  if (!v) return;
-  char.name = v; saveChar(); renderChar();
+  const v = $("nameInput").value.trim();
+  const err = validName(v);
+  if (err) { say(err); return; }
+  const waitH = 24 - (Date.now() - (char.nameChangedAt || 0)) / 3600000;
+  if (char.nameSet && waitH > 0) {
+    say(`改名冷卻中，還要等約 ${Math.ceil(waitH)} 小時。`);
+    return;
+  }
+  char.name = v; char.nameSet = true; char.nameChangedAt = Date.now();
+  saveChar(); renderChar();
   feed(`你改名為「${v}」。`, null, "系統");
+  say(`名字改好了：${v}`);
 };
 
 // --- quests ---
 function ensureQuest() {
   if (!state || questStep >= 3) { if (questStep >= 3) questIdx = -1; return; }
   if (questIdx < 0 || state.owner[questIdx] === player ||
-      !GameCore.isAttackable(state, TOWNS, player, questIdx))
+      !isMyAttackable(questIdx))
     questIdx = recommended();
 }
 const MAIN_QUESTS = [
@@ -1017,7 +1246,7 @@ function checkMainQuests() {
   while (mainQuestIdx < MAIN_QUESTS.length && MAIN_QUESTS[mainQuestIdx].done()) {
     const q = MAIN_QUESTS[mainQuestIdx++];
     if (q.exp || q.coins) {
-      splash("主線任務完成！");
+      splash("主線任務完成！"); addContrib(15);
       feed(`主線任務完成，獎勵經驗 ${q.exp}、金幣 ${q.coins}。`, "good", "系統");
       addCoins(q.coins); gainExp(q.exp, "主線任務");
     }
@@ -1026,7 +1255,7 @@ function checkMainQuests() {
   DAILY_QUESTS.forEach(q => {
     if (q.done() && !daily().claimed[q.id]) {
       daily().claimed[q.id] = 1; saveChar();
-      splash("每日任務完成！");
+      splash("每日任務完成！"); addContrib(15);
       feed(`每日任務完成，獎勵經驗 ${q.exp}、金幣 ${q.coins}。`, "good", "系統");
       addCoins(q.coins); gainExp(q.exp, "每日任務");
       renderQuestList();
@@ -1050,12 +1279,18 @@ function updateGoalbar() {
   const rank = GameCore.ranking(state, COUNTIES);
   const myRank = rank.findIndex(r => r.county === player) + 1;
   let text, boss = false;
-  if (elapsed < bossUntil && bossTarget >= 0) {
-    text = `強敵入侵：守住${TOWNS[bossTarget].name} ${bossUntil - elapsed} 秒！`;
+  if (isExiled()) {
+    text = `流亡軍團：從${TOWNS[homeIdx].name}周邊反攻，傷害 3 倍！`;
+    boss = true;
+  } else if (state.owner[homeIdx] !== player) {
+    text = `搶回${TOWNS[homeIdx].county}${TOWNS[homeIdx].name}（敵軍 ${Math.round(state.hp[homeIdx])}，打它 1.5 倍）`;
+    boss = true;
+  } else if (elapsed < bossUntil && bossTarget >= 0) {
+    text = `攻堅挑戰：${bossUntil - elapsed} 秒內攻下${TOWNS[bossTarget].name}（守軍回血加倍）！`;
     boss = true;
   } else if (questStep < 3 && questIdx >= 0) {
     text = `任務 ${questStep + 1}/3：攻下${TOWNS[questIdx].county}${TOWNS[questIdx].name}` +
-           `（血量 ${state.hp[questIdx]}）｜第 ${myRank} 名`;
+           `（血量 ${Math.round(state.hp[questIdx])}）｜第 ${myRank} 名`;
   } else if (mainQuestIdx < MAIN_QUESTS.length) {
     text = `主線：${MAIN_QUESTS[mainQuestIdx].text()}｜第 ${myRank} 名・佔全台 ${Math.round(landCount() / 368 * 100)}%`;
   } else {
@@ -1070,7 +1305,15 @@ function updateGoalbar() {
 // --- loot on capture ---
 function onPlayerCapture(idx) {
   protectedUntil[idx] = elapsed + 8; // 剛攻下有 8 秒保護，電腦軍團打不回來
-  char.contrib += 10;
+  addContrib(10, idx);
+  if (idx === homeIdx) {
+    splash(`搶回家鄉${TOWNS[idx].name}了！`, "level");
+    feed(`家鄉${TOWNS[idx].name}奪回！主城旗幟重新升起，獎勵經驗 80、金幣 80。`, "good", "陣營");
+    state.hp[idx] = 85; // 家鄉血厚：搶回後守軍直接補到 85
+    addCoins(80); gainExp(80, "搶回家鄉");
+    buzz([80, 50, 80]); beep(1175, .3, "triangle");
+    placeCastle();
+  }
   daily().captures++;
   const coins = 10 + Math.floor(Math.random() * 16);
   addCoins(coins);
@@ -1091,15 +1334,51 @@ function onPlayerCapture(idx) {
   saveChar(); renderChar(); renderSkills(); renderQuestList();
 }
 
+// --- 喊話支援：求援文分享＋遊戲內集結效果 ---
+async function shoutForHelp() {
+  if (over || elapsed < shoutReadyAt) return;
+  shoutReadyAt = elapsed + 60;
+  rallyUntil = elapsed + 20;
+  // 集結：邊境鄉鎮立刻補血，20 秒攻擊提升 1.5 倍
+  let healed = 0;
+  TOWNS.forEach((t, i) => {
+    if (state.owner[i] === player && t.nb.some(j => state.owner[j] !== player)) {
+      state.hp[i] = Math.min(100, state.hp[i] + 12); healed++;
+    }
+  });
+  addContrib(5);
+  splash("喊話支援！鄉親集結！");
+  feed(`你喊話支援，${healed} 個邊境鄉鎮補血，20 秒攻擊提升。`, "good", "陣營");
+  beep(880, .2, "triangle"); buzz(60);
+  const home = TOWNS[homeIdx], mine = landCount();
+  const homeLost = state.owner[homeIdx] !== player;
+  const txt = homeLost
+    ? `家鄉被攻陷了！我是${char.name}，${home.county}${home.name}被敵軍佔領，我們只剩 ${mine} 個鄉鎮，${COUNTIES[player].name}的鄉親快來支援搶回家鄉——點開就能玩，不用註冊：${location.href}`
+    : `${home.county}${home.name}快守不住了，我是${char.name}，守軍只剩 ${Math.round(state.hp[homeIdx])}，我們${COUNTIES[player].name}還有 ${mine} 個鄉鎮，鄉親快來支援——點開就能玩，不用註冊：${location.href}`;
+  renderPanel();
+  try {
+    if (navigator.share) { await navigator.share({ text: txt }); say("求援文已分享出去，鄉親集結中！"); }
+    else throw new Error("no share");
+  } catch (e) {
+    try {
+      await navigator.clipboard.writeText(txt);
+      say("求援文已複製，貼到 Threads 或 LINE 拉鄉親來支援！");
+    } catch (e2) { say(txt); }
+  }
+}
+$("shoutBtn").onclick = shoutForHelp;
+$("alarmShout").onclick = shoutForHelp;
+
 // --- skills & items ---
 const SKILLS = [
   { id: "cannon", name: "炮擊", sub: "大傷害", unlock: 1, cd: 20, readyAt: 0,
     cast() {
       const target = (selected >= 0 && state.owner[selected] !== player &&
-        GameCore.isAttackable(state, TOWNS, player, selected)) ? selected : questIdx;
+        isMyAttackable(selected)) ? selected : questIdx;
       if (target < 0) { say("炮擊要先選一個打得到的敵區，或先接任務目標。"); return false; }
       select(target);
       const ev = GameCore.applyHit(state, TOWNS, player, target, 45 + char.lv * 5, homeIdx);
+      if (ev.type !== "heal") markAttacked(target);
       // Barrage: shells rain in from every nearby friendly town.
       const guns = TOWNS.map((t, i) => i)
         .filter(i => state.owner[i] === player)
@@ -1207,32 +1486,33 @@ function renderSkills() {
 function bossTick() {
   if (elapsed >= nextBossAt - 15 && elapsed < nextBossAt && !bossWarned) {
     bossWarned = true;
-    feed("強敵軍團集結中，15 秒後入侵邊境！", "bad", "系統");
-    splash("強敵集結中…", "bad");
+    feed("敵軍守備集結中，15 秒後攻堅挑戰開始！", "bad", "系統");
+    splash("攻堅挑戰將開始…", "bad");
     beep(220, .3, "sawtooth");
   }
   if (elapsed >= nextBossAt && bossTarget < 0) {
-    const borders = TOWNS.map((t, i) => i).filter(i =>
-      state.owner[i] === player && TOWNS[i].nb.some(j => state.owner[j] !== player));
-    if (borders.length) {
-      bossTarget = borders.sort((a, b) => state.hp[a] - state.hp[b])[0];
-      bossFaction = TOWNS[bossTarget].nb.map(j => state.owner[j]).find(o => o !== player);
+    // 電腦只防守：Boss 是攻堅挑戰——目標敵區守軍回血加倍，
+    // 45 秒內攻下有大獎勵，攻不下也不會丟領地。
+    const target = recommended();
+    if (target >= 0) {
+      bossTarget = target;
+      bossFaction = state.owner[target];
       bossUntil = elapsed + 45;
-      splash(`強敵入侵！守住${TOWNS[bossTarget].name}！`, "bad");
-      feed(`${COUNTIES[bossFaction].name}軍團集結，猛攻${TOWNS[bossTarget].county}${TOWNS[bossTarget].name}，守住 45 秒有大獎勵！`, "bad", "系統");
+      splash(`攻堅挑戰！攻下${TOWNS[bossTarget].name}！`, "bad");
+      feed(`${COUNTIES[bossFaction].name}守軍集結${TOWNS[bossTarget].county}${TOWNS[bossTarget].name}，防守回血加倍，45 秒內攻下獎勵經驗 80、金幣 80！`, "bad", "系統");
       beep(196, .4, "sawtooth"); buzz([80, 50, 80]);
-      select(bossTarget); zoomToTown(bossTarget, 3.0);
+      select(bossTarget); // 不自動移鏡頭
       renderTowns(new Set([bossTarget]));
     } else nextBossAt = elapsed + 60;
   }
   if (bossTarget >= 0 && elapsed >= bossUntil) {
     if (state.owner[bossTarget] === player) {
-      splash("守住了！強敵退散！");
-      feed(`守住${TOWNS[bossTarget].name}，獎勵經驗 80、金幣 80、補血包 +1。`, "good", "系統");
-      char.heal++; addCoins(80); gainExp(80, "擊退強敵");
+      splash("攻堅成功！");
+      feed(`攻下${TOWNS[bossTarget].name}，獎勵經驗 80、金幣 80、補血包 +1。`, "good", "系統");
+      char.heal++; addCoins(80); gainExp(80, "攻堅挑戰");
     } else {
-      splash("邊境失守…", "bad");
-      feed(`${TOWNS[bossTarget].name}被強敵攻陷，整軍再戰。`, "bad", "系統");
+      splash("攻堅未果，再接再厲");
+      feed(`${TOWNS[bossTarget].name}守軍撐過挑戰，領地沒有損失。`, null, "系統");
     }
     renderTowns(new Set([bossTarget]));
     bossTarget = -1; bossUntil = -1; bossWarned = false;
@@ -1257,6 +1537,11 @@ function beginWar() {
   setTimeout(botVolley, 800);
 }
 $("guideStart").onclick = () => {
+  const v = $("guideName").value.trim();
+  if (v && !validName(v)) {
+    char.name = v; char.nameSet = true; char.nameChangedAt = Date.now();
+    saveChar(); renderChar();
+  }
   $("guide").hidden = true;
   try { localStorage.setItem("ttw-guide-seen", "1"); } catch (e) { /* ignore */ }
   beginWar();
