@@ -37,7 +37,8 @@
       return;
     }
     const name = (typeof char !== "undefined" && char && char.name) || "守護者";
-    ws = new WebSocket(`${WS_URL}?token=${encodeURIComponent(token())}&home=${homeIdx}&name=${encodeURIComponent(name)}`);
+    const inv = (typeof pendingInvite !== "undefined" && pendingInvite && pendingInvite.code) || "";
+    ws = new WebSocket(`${WS_URL}?token=${encodeURIComponent(token())}&home=${homeIdx}&name=${encodeURIComponent(name)}${inv ? "&inv=" + encodeURIComponent(inv) : ""}`);
     ws.onopen = () => { connected = true; reconnects = 0; };
     ws.onmessage = e => {
       let m; try { m = JSON.parse(e.data); } catch (err) { return; }
@@ -57,6 +58,15 @@
           if (on) on.textContent += `｜軍團兵力 ${m.you.troops}/${m.you.troopCap}`;
         }
         shopUI();
+        govUI();
+        if (m.seasonEndsAt) seasonInfo = { label: m.seasonLabel, seasonEndsAt: m.seasonEndsAt, weeklyEndsAt: m.weeklyEndsAt };
+        if (m.countyPanel) renderGov(m.countyPanel);
+        if (m.ally) renderAlly(m.ally);
+        if (typeof char !== "undefined" && char && char.inviteCode)
+          ws.send(JSON.stringify({ type: "invite-register", code: char.inviteCode }));
+        if (m.you && m.you.goldBorder && typeof feed === "function")
+          feed("你是上季冠軍縣市成員，主城旗幟金邊掛一季。", "good", "榮譽");
+        paintTiers();
         if (typeof feed === "function") {
           feed(spectator ? "連線成功，人數已滿，先觀戰。" : `連線成功！全台真人在線 ${m.online.total} 人。`, "good", "系統");
           (m.report || []).forEach(r =>
@@ -66,9 +76,21 @@
         applyChanged(m.changed);
         setOnline(m.online);
         (m.events || []).forEach(ev => {
-          if (typeof feed === "function")
-            feed(`${ev.to}的${ev.by}攻下${ev.town}（原屬${ev.from}）`, "info", "戰況");
+          if (typeof feed !== "function") return;
+          if (ev.kind === "capture") feed(`${ev.to}的${ev.by}攻下${ev.town}（原屬${ev.from}）`, "info", "戰況");
+          else if (ev.kind === "ally-formed") feed(`聯盟成立：${ev.members.join("＋")}，盟友互不攻擊。`, "good", "聯盟");
+          else if (ev.kind === "ally-propose") feed(`${ev.from}提案與${ev.to}聯盟，投票期間停火，快去聯盟面板投票。`, "info", "聯盟");
+          else if (ev.kind === "ally-rejected") feed(`${ev.from}與${ev.to}聯盟提案未通過。`, "info", "聯盟");
+          else if (ev.kind === "ally-exit") feed(`${ev.from}退出聯盟，24 小時停火緩衝。`, "info", "聯盟");
+          else if (ev.kind === "maintenance-short") feed(`${ev.county}金庫付不起領地維護，邊境守軍衰弱中，快存金幣進金庫。`, "bad", "治理");
+          else if (ev.kind === "abandon") feed(`${ev.from}放棄${ev.town}，收縮防線。`, "info", "戰況");
+          else if (ev.kind === "full-county") feed(`${ev.to}拿下整個${ev.county}，治理加成生效！`, "good", "治理");
+          else if (ev.kind === "weekly-settled") feed(`每週小結算完成（${ev.week} 那週），獎勵已入帳。`, "good", "結算");
+          else if (ev.kind === "invite-settled") feed(`${ev.inviter}邀請的朋友完成第一場，雙方獎勵到帳。`, "good", "招募");
         });
+        if (m.countyPanel) renderGov(m.countyPanel);
+        if (m.ally) renderAlly(m.ally);
+        paintTiers();
       } else if (m.type === "bought") {
         myCoins = m.coins;
         const c = document.getElementById("ttwCoins");
@@ -76,6 +98,27 @@
         if (typeof say === "function") say("買好了，剩 " + myCoins + " 金幣。");
       } else if (m.type === "reject" && (m.reason === "no-coins" || m.reason === "item-cap")) {
         if (typeof say === "function") say(m.reason === "no-coins" ? "金幣不夠，打下鄉鎮和每晚結算都能賺。" : "這個已經買滿了。");
+      } else if (m.type === "invite-settled") {
+        myCoins = m.coins;
+        if (typeof feed === "function") feed("邀請獎勵伺服器結算到帳：金幣 +100、補血包 +2、加倍卡 +1。", "good", "招募");
+        if (typeof say === "function") say("邀請獎勵到帳了！");
+      } else if (m.type === "deposited" || m.type === "abandoned") {
+        if (m.coins !== undefined) myCoins = m.coins;
+        if (m.countyPanel) renderGov(m.countyPanel);
+        if (typeof say === "function") say(m.type === "deposited" ? "已存入金庫，維護費有著落。" : `已放棄${m.town}，1 小時內不能重攻。`);
+        paintTiers();
+      } else if (m.type === "governor-ok") {
+        if (typeof say === "function") say(`你任${m.town}守將，在線時守軍回補 +5/秒。`);
+      } else if (m.type === "ally-proposed" || m.type === "ally-voted") {
+        if (m.ally) renderAlly(m.ally);
+        if (typeof say === "function") say(m.type === "ally-proposed" ? "提案送出，雙方投票期間停火。" : "投票完成，票數即時公開。");
+      } else if (m.type === "reject" && ["ally","ceasefire","abandon-cooldown","core-town","no-battle-record","proposal-pending","ally-too-young","rank-too-low","same-ip-vote"].includes(m.reason)) {
+        const notes = { ally: "那是盟友的領地，系統擋下不能打。", ceasefire: "雙方停火中（投票/緩衝期），不能打。",
+          "abandon-cooldown": "剛放棄的鄉鎮冷卻中，1 小時內不能重攻。", "core-town": "核心區不能放棄，只能放邊境或飛地。",
+          "no-battle-record": "要有出戰紀錄才能投票聯盟。", "proposal-pending": "已有待投票提案，先投完這個。",
+          "ally-too-young": "聯盟最短維持 48 小時，還不能退出。", "rank-too-low": "連長以上才能任守將，先打仗升軍階。",
+          "same-ip-vote": "同 IP 多帳號只算一票。" };
+        if (typeof say === "function") say(notes[m.reason] || m.reason);
       } else if (m.type === "shout") {
         if (typeof feed === "function")
           feed(`${m.by}喊話：${m.town}告急，守軍剩 ${m.hp}，同鄉快來支援！`, "bad", "求援");
@@ -154,6 +197,145 @@
         ws.send(JSON.stringify({ type: "buy", item: b.dataset.buy }));
       };
     });
+  }
+
+  // --- 領地治理面板：金庫/維護/核心邊境飛地/放棄/守將 ---
+  let govPanel = null;
+  let seasonInfo = null;
+  function countdownText() {
+    if (!seasonInfo) return "";
+    const days = ms => Math.max(0, Math.ceil((ms - Date.now()) / 86400e3));
+    return `賽季 ${seasonInfo.label}（一季一個月）：距週結算 ${days(seasonInfo.weeklyEndsAt)} 天・距季末大結算 ${days(seasonInfo.seasonEndsAt)} 天<br>`;
+  }
+  function govUI() {
+    if (document.getElementById("ttwGovBtn")) return;
+    const btn = document.createElement("button");
+    btn.id = "ttwGovBtn"; btn.type = "button"; btn.textContent = "領地治理";
+    btn.style.cssText = "position:fixed;right:12px;bottom:248px;z-index:60;min-height:44px;padding:0 14px;background:#161b22;color:#f6f2e9;border:1px solid #e0b354;border-radius:4px;font-size:14px";
+    govPanel = document.createElement("div");
+    govPanel.id = "ttwGov";
+    govPanel.style.cssText = "position:fixed;inset:auto 12px 300px 12px;z-index:61;background:#161b22;color:#f6f2e9;border:1px solid #e0b354;border-radius:6px;padding:14px;display:none;max-width:420px;margin-left:auto;font-size:14px;line-height:1.6";
+    document.body.appendChild(btn);
+    document.body.appendChild(govPanel);
+    btn.onclick = () => { govPanel.style.display = govPanel.style.display === "none" ? "block" : "none"; };
+  }
+  function renderGov(cp) {
+    if (!govPanel) return;
+    govPanel.innerHTML =
+      `<strong>${cp.county}領地治理</strong><br>` + countdownText() +
+      `領地 ${cp.territory} 區：核心 ${cp.core}・邊境 ${cp.border}・飛地 ${cp.exclave}<br>` +
+      `縣市金庫 ${cp.treasury} 金幣，每日維護 ${cp.dailyCost}（領地越多維護越高，付不起邊境衰弱）<br>` +
+      (cp.fullCounties.length ? `已治理整縣市：${cp.fullCounties.join("、")}（守軍回補 +10%）<br>` : "") +
+      (cp.allies.length ? `盟友：${cp.allies.join("、")}<br>` : "") +
+      `<span style="opacity:.8">飛地跟主領地不相連，補給線中斷、回補減半；連成一片才守得住。</span>` +
+      `<div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">` +
+      `<button type="button" id="ttwDeposit" style="min-height:44px;padding:0 14px;background:#b82920;color:#fff;border:0;border-radius:4px">存 50 金幣入金庫</button>` +
+      `<button type="button" id="ttwAbandon" style="min-height:44px;padding:0 14px;background:#333;color:#f6f2e9;border:1px solid #e0b354;border-radius:4px">放棄選取的邊境區</button>` +
+      `<button type="button" id="ttwGovernor" style="min-height:44px;padding:0 14px;background:#333;color:#f6f2e9;border:1px solid #e0b354;border-radius:4px">任選取區守將</button></div>`;
+    const sendMsg = o => { if (connected && ws && ws.readyState === 1) ws.send(JSON.stringify(o)); };
+    govPanel.querySelector("#ttwDeposit").onclick = () => sendMsg({ type: "deposit", amount: 50 });
+    govPanel.querySelector("#ttwAbandon").onclick = () => {
+      if (typeof selected === "number" && selected >= 0) sendMsg({ type: "abandon", idx: selected });
+      else if (typeof say === "function") say("先點選要放棄的邊境鄉鎮。");
+    };
+    govPanel.querySelector("#ttwGovernor").onclick = () => {
+      if (typeof selected === "number" && selected >= 0) sendMsg({ type: "governor", idx: selected });
+    };
+  }
+
+  // --- 聯盟面板接線（伺服器結算投票） ---
+  function renderAlly(ally) {
+    const list = document.getElementById("allyList");
+    if (list) {
+      const mine = ally.alliances.find(a => a.members.length > 1);
+      list.textContent = ally.alliances.length
+        ? ally.alliances.map(a => a.members.join("＋")).join("；")
+        : "尚無盟友";
+    }
+    const sel = document.getElementById("allyCounty");
+    if (sel) sel.disabled = false;
+    document.querySelectorAll("#allyDrawer button").forEach(b => {
+      if (b.textContent.includes("提案聯盟")) {
+        b.disabled = false; b.textContent = "提案聯盟";
+        b.onclick = () => {
+          if (connected && ws && ws.readyState === 1 && sel)
+            ws.send(JSON.stringify({ type: "ally-propose", to: +sel.value }));
+        };
+      }
+      if (b.textContent.startsWith("同意") || b.textContent.startsWith("反對")) {
+        const yes = b.textContent.startsWith("同意");
+        const p = ally.proposals[0];
+        b.disabled = !p;
+        b.textContent = p
+          ? `${yes ? "同意" : "反對"}（${p.from}＋${p.to}，我方同意 ${yes ? "" : ""}${p.votes.from.yes}/${p.votes.from.eligible}）`
+          : (yes ? "同意（無提案）" : "反對（無提案）");
+        b.onclick = () => {
+          if (p && connected && ws && ws.readyState === 1)
+            ws.send(JSON.stringify({ type: "ally-vote", id: p.id, yes }));
+        };
+      }
+    });
+    const notice = document.querySelector("#allyDrawer .notice");
+    if (notice) notice.textContent = ally.proposals.length
+      ? `投票進行中：${ally.proposals[0].from} 與 ${ally.proposals[0].to}，雙方停火。兩邊都過半且達門檻才成立。`
+      : "聯盟投票由伺服器結算：雙方各自投票、兩邊過半才成立；只有有出戰紀錄的真人能投，電腦不投票。";
+  }
+
+  // --- 領地分層視覺：核心/邊境/飛地 + 補給線虛線 ---
+  function paintTiers() {
+    if (typeof state === "undefined" || !state || typeof paths === "undefined" ||
+        typeof player !== "number") return;
+    if (!document.getElementById("ttwTierStyle")) {
+      const st = document.createElement("style");
+      st.id = "ttwTierStyle";
+      st.textContent = ".town.tier-exclave{stroke:#e0b354;stroke-width:2.6;stroke-dasharray:5 4}" +
+        ".town.tier-border{stroke-width:2.2}" +
+        ".supply-line{stroke:#e0b354;stroke-width:1.6;stroke-dasharray:6 5;opacity:.75;pointer-events:none}";
+      document.head.appendChild(st);
+    }
+    const owned = [];
+    state.owner.forEach((o, i) => { if (o === player) owned.push(i); });
+    const ownedSet = new Set(owned), seen = new Set();
+    let main = new Set();
+    for (const start of owned) {
+      if (seen.has(start)) continue;
+      const comp = new Set([start]), stack = [start];
+      seen.add(start);
+      while (stack.length) {
+        const cur = stack.pop();
+        (TOWNS[cur].nb || []).forEach(j => {
+          if (ownedSet.has(j) && !seen.has(j)) { seen.add(j); comp.add(j); stack.push(j); }
+        });
+      }
+      if (comp.size > main.size) main = comp;
+    }
+    const exclaves = [];
+    owned.forEach(i => {
+      const isEx = !main.has(i);
+      const isBorder = !isEx && (TOWNS[i].nb || []).some(j => state.owner[j] !== player);
+      paths[i].classList.toggle("tier-exclave", isEx);
+      paths[i].classList.toggle("tier-border", isBorder);
+      if (isEx) exclaves.push(i);
+    });
+    // 補給線：飛地連到最近的主領地鄉鎮（虛線，提醒補給中斷）
+    const svg = paths[0] && paths[0].ownerSVGElement;
+    if (!svg) return;
+    let layer = svg.querySelector("#supplyLayer");
+    if (!layer) {
+      layer = document.createElementNS("http://www.w3.org/2000/svg", "g");
+      layer.id = "supplyLayer";
+      svg.appendChild(layer);
+    }
+    layer.innerHTML = exclaves.slice(0, 30).map(i => {
+      let best = -1, bd = 1e18;
+      main.forEach(j => {
+        const d = (TOWNS[i].x - TOWNS[j].x) ** 2 + (TOWNS[i].y - TOWNS[j].y) ** 2;
+        if (d < bd) { bd = d; best = j; }
+      });
+      return best >= 0
+        ? `<line class="supply-line" x1="${TOWNS[i].x}" y1="${TOWNS[i].y}" x2="${TOWNS[best].x}" y2="${TOWNS[best].y}"/>`
+        : "";
+    }).join("");
   }
 
   window.TTW_NET = { get connected() { return connected; }, get spectator() { return spectator; } };
