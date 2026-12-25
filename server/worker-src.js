@@ -14,6 +14,17 @@ const MIN_BATCH_MS = 900;
 const PROTECTION_MS = 8000;
 const SHOUT_COOLDOWN_MS = 60000;
 const CONTRIB_CAP = 1000;
+// 領地後期：核心/邊境/飛地、維護成本、放棄冷卻、聯盟、邀請結算
+const TIER_HEAL = { core: 1.3, border: 0.8, exclave: 0.5 }; // 守軍回補倍率
+const MAINT_FREE = 38;            // 每縣市免維護領地數（約本縣市規模）
+const MAINT_PER_TOWN = 2;         // 超出每區每日維護金幣（縣市金庫付）
+const ABANDON_COOLDOWN_MS = 3600e3;
+const ALLY_VOTE_MS = 2 * 3600e3;  // 開戰時段投票期 2 小時（文件另定非開戰 12 小時）
+const ALLY_MIN_MS = 48 * 3600e3;  // 聯盟最短維持
+const ALLY_EXIT_CEASEFIRE_MS = 24 * 3600e3;
+const ALLY_PROPOSE_COOLDOWN_MS = 24 * 3600e3;
+const ALLY_EXIT_COOLDOWN_MS = 48 * 3600e3;
+const INVITE_REWARD = { coins: 100, heal: 2, double: 1 };
 // 軍階：累計貢獻＋出戰天數雙門檻，掛機不算（出戰日=當天有有效攻擊/防守）
 const RANKS = [
   { name: "新兵", contrib: 0, days: 0, troops: 50 },
@@ -33,10 +44,29 @@ function rankOf(rec) {
 function taipeiDate() { return new Date(Date.now() + 8*3600e3).toISOString().slice(0,10); }
 const BASE_DMG = 12;
 
+// 賽季定版：一季一個自然月（UTC+8 月初到月底），每週小結算，月底大結算+領地重置。
 function seasonId(now) {
-  // UTC+8, 7-day seasons anchored to epoch weeks in Taipei time.
-  const tpe = now + 8 * 3600e3;
-  return Math.floor(tpe / (7 * 86400e3));
+  const tpe = new Date(now + 8 * 3600e3);
+  return tpe.getUTCFullYear() * 12 + tpe.getUTCMonth(); // e.g. 2026*12+11 = 2026-12
+}
+function seasonLabel(sid) {
+  return Math.floor(sid / 12) + "-" + String((sid % 12) + 1).padStart(2, "0");
+}
+function seasonEndsAt(sid) {
+  // Taipei midnight on the 1st of next month, as epoch ms.
+  const y = Math.floor((sid + 1) / 12), m = (sid + 1) % 12;
+  return Date.UTC(y, m, 1) - 8 * 3600e3;
+}
+function weekKey(now) {
+  // Taipei ISO-ish week: Monday-anchored, key = Taipei date of that Monday.
+  const tpe = new Date(now + 8 * 3600e3);
+  const dow = (tpe.getUTCDay() + 6) % 7; // Mon=0
+  const monday = new Date(Date.UTC(tpe.getUTCFullYear(), tpe.getUTCMonth(), tpe.getUTCDate() - dow));
+  return monday.toISOString().slice(0, 10);
+}
+function weekEndsAt(now) {
+  const monday = weekKey(now);
+  return Date.parse(monday + "T00:00:00Z") - 8 * 3600e3 + 7 * 86400e3;
 }
 function hashStr(s) {
   let h = 2166136261;
@@ -71,18 +101,46 @@ export class WarRoom {
         this.version = saved.version || 0;
         this.players = saved.players || {}; this.lossLog = saved.lossLog || [];
         this.settledSeason = saved.settledSeason ?? null;
+        this.alliances = saved.alliances || []; this.proposals = saved.proposals || [];
+        this.ceasefires = saved.ceasefires || []; this.treasury = saved.treasury || {};
+        this.abandoned = saved.abandoned || {}; this.governors = saved.governors || {};
+        this.inviteCodes = saved.inviteCodes || {};
+        this.allyCooldownUntil = saved.allyCooldownUntil || {};
+        this.lastMaintenance = saved.lastMaintenance || null;
+        this.lastWeekly = saved.lastWeekly || null;
       } else {
         // New season (or first run): settle previous season idempotently, reset map.
+        let carried = {};
         if (saved && this.settledSeason !== saved.season) {
+          const ranking = this.rankingOf(saved.owner);
           await this.state.storage.put("settled:" + saved.season, {
-            season: saved.season, at: Date.now(),
-            ranking: this.rankingOf(saved.owner),
+            season: saved.season, at: Date.now(), ranking,
           });
+          // 賽季重置保留比例：稱號全保留、金幣留 50%、貢獻留 50%（軍階不歸零）、
+          // 道具/外觀保留；領地重置、聯盟解散、邀請人數保留（里程碑不重刷）。
+          const champ = ranking[0], second = ranking[1], third = ranking[2];
+          for (const [tok, rec] of Object.entries(saved.players || {})) {
+            const countyName = COUNTIES[TOWNS[rec.home][1]];
+            rec.titles = rec.titles || [];
+            if (countyName === champ.county) {
+              rec.titles.push(seasonLabel(saved.season) + " 月霸主");
+              rec.goldBorderSeason = sid; // 主城金邊掛一季
+            } else if (second && countyName === second.county) rec.titles.push(seasonLabel(saved.season) + " 月亞軍");
+            else if (third && countyName === third.county) rec.titles.push(seasonLabel(saved.season) + " 月季軍");
+            rec.coins = Math.floor((rec.coins || 0) * 0.5);
+            rec.contrib = Math.floor((rec.contrib || 0) * 0.5);
+            rec.nightly = 0; rec.captures = {}; rec.season = sid;
+            carried[tok] = rec;
+          }
         }
         this.owner = TOWNS.map(t => t[1]);
         this.hp = TOWNS.map(() => MAX_HP);
         this.version = 0;
-        this.players = {}; this.lossLog = [];
+        this.players = carried; this.lossLog = [];
+        this.alliances = []; this.proposals = []; this.ceasefires = [];
+        this.treasury = {}; this.abandoned = {}; this.governors = {};
+        this.inviteCodes = (saved && saved.inviteCodes) || {};
+        this.allyCooldownUntil = {}; this.lastMaintenance = null; this.lastWeekly = null;
         this.settledSeason = saved ? saved.season : null;
         await this.persist();
       }
@@ -106,7 +164,116 @@ export class WarRoom {
       season: this.season, owner: this.owner, hp: this.hp,
       version: this.version, players: this.players, lossLog: this.lossLog.slice(-200),
       settledSeason: this.settledSeason,
+      alliances: this.alliances, proposals: this.proposals, ceasefires: this.ceasefires,
+      treasury: this.treasury, abandoned: this.abandoned, governors: this.governors,
+      inviteCodes: this.inviteCodes, allyCooldownUntil: this.allyCooldownUntil,
+      lastMaintenance: this.lastMaintenance, lastWeekly: this.lastWeekly,
     });
+  }
+
+  // 領地分層：主領地（最大連通塊，優先含本縣市原鄉鎮者）內無敵鄰=核心、有敵鄰=邊境；
+  // 與主領地不相連=飛地（補給線中斷、回補減半）。
+  tiersOf(faction) {
+    const owned = [];
+    for (let i = 0; i < N; i++) if (this.owner[i] === faction) owned.push(i);
+    const ownedSet = new Set(owned);
+    const seen = new Set(); let main = new Set();
+    for (const start of owned) {
+      if (seen.has(start)) continue;
+      const comp = new Set([start]); const stack = [start]; seen.add(start);
+      while (stack.length) {
+        const cur = stack.pop();
+        for (const j of TOWNS[cur][2]) if (ownedSet.has(j) && !seen.has(j)) {
+          seen.add(j); comp.add(j); stack.push(j);
+        }
+      }
+      const hasNative = [...comp].some(i => TOWNS[i][1] === faction);
+      const mainNative = [...main].some(i => TOWNS[i][1] === faction);
+      if (comp.size > main.size || (hasNative && !mainNative)) main = comp;
+    }
+    const tiers = {};
+    for (const i of owned) {
+      if (!main.has(i)) tiers[i] = "exclave";
+      else tiers[i] = TOWNS[i][2].some(j => this.owner[j] !== faction) ? "border" : "core";
+    }
+    return tiers;
+  }
+  tierOf(idx) {
+    const t = this.tiersOf(this.owner[idx]);
+    return t[idx] || "border";
+  }
+  fullCountiesOf(faction) {
+    // 郡縣治理：某縣市鄉鎮全被同一陣營拿下
+    const full = [];
+    for (let c = 0; c < COUNTIES.length; c++) {
+      let all = true, any = false;
+      for (let i = 0; i < N; i++) if (TOWNS[i][1] === c) {
+        any = true;
+        if (this.owner[i] !== faction) { all = false; break; }
+      }
+      if (any && all) full.push(c);
+    }
+    return full;
+  }
+  maintenanceCost(faction) {
+    const territory = this.owner.filter(o => o === faction).length;
+    return Math.max(0, territory - MAINT_FREE) * MAINT_PER_TOWN;
+  }
+  countyPanel(faction) {
+    const tiers = this.tiersOf(faction);
+    const counts = { core: 0, border: 0, exclave: 0 };
+    Object.values(tiers).forEach(t => counts[t]++);
+    return {
+      county: COUNTIES[faction],
+      territory: counts.core + counts.border + counts.exclave,
+      ...counts,
+      treasury: this.treasury[faction] || 0,
+      dailyCost: this.maintenanceCost(faction),
+      fullCounties: this.fullCountiesOf(faction).map(c => COUNTIES[c]),
+      allies: this.alliesOf(faction).map(c => COUNTIES[c]),
+    };
+  }
+  alliesOf(faction) {
+    const a = (this.alliances || []).find(x => x.members.includes(faction));
+    return a ? a.members.filter(m => m !== faction) : [];
+  }
+  isAlly(a, b) { return a !== b && this.alliesOf(a).includes(b); }
+  ceasefireBetween(a, b, now) {
+    if (this.isAlly(a, b)) return "ally";
+    if ((this.proposals || []).some(p => p.status === "voting" &&
+        ((p.from === a && p.to === b) || (p.from === b && p.to === a)))) return "voting";
+    if ((this.ceasefires || []).some(c => c.until > now &&
+        ((c.a === a && c.b === b) || (c.a === b && c.b === a)))) return "buffer";
+    return null;
+  }
+  allyState() {
+    return {
+      alliances: (this.alliances || []).map(a => ({
+        members: a.members.map(m => COUNTIES[m]), since: a.since })),
+      proposals: (this.proposals || []).filter(p => p.status === "voting").map(p => ({
+        id: p.id, kind: p.kind, from: COUNTIES[p.from], to: COUNTIES[p.to],
+        endsAt: p.endsAt,
+        votes: this.voteCounts(p),
+      })),
+    };
+  }
+  eligibleVoters(county) {
+    return Object.entries(this.players).filter(([, r]) =>
+      r.season === this.season && TOWNS[r.home][1] === county &&
+      ((r.battleDays || []).length > 0 || (r.contrib || 0) > 0));
+  }
+  voteCounts(p) {
+    const count = county => {
+      let yes = 0, no = 0;
+      for (const [tok, v] of Object.entries(p.votes)) {
+        const r = this.players[tok];
+        if (!r || TOWNS[r.home][1] !== county) continue;
+        if (v) yes++; else no++;
+      }
+      const eligible = this.eligibleVoters(county).length;
+      return { yes, no, eligible, turnoutMin: Math.max(5, Math.ceil(eligible * 0.2)) };
+    };
+    return p.kind === "exit" ? { from: count(p.from) } : { from: count(p.from), to: count(p.to) };
   }
 
   onlineCounts() {
@@ -122,11 +289,16 @@ export class WarRoom {
 
   applyRegen(now) {
     // Offline garrisons slowly refill: 1 hp/s after 60s without attack, cap MAX_HP.
+    // 飛地補給線中斷：回補減半；核心回補較快（TIER_HEAL）。
+    const tierCache = {};
     for (let i = 0; i < N; i++) {
       if (this.hp[i] >= MAX_HP) continue;
       const idle = now - (this.lastHitAt[i] || 0);
       if (this.lastHitAt[i] && idle > 60000) {
-        this.hp[i] = Math.min(MAX_HP, this.hp[i] + (idle - 60000) / 1000);
+        const f = this.owner[i];
+        tierCache[f] ??= this.tiersOf(f);
+        const factor = TIER_HEAL[tierCache[f][i] || "border"];
+        this.hp[i] = Math.min(MAX_HP, this.hp[i] + (idle - 60000) / 1000 * factor);
         this.lastHitAt[i] = now - 60000;
       }
     }
@@ -158,9 +330,17 @@ export class WarRoom {
              items: (this.players[sess.token] || {}).items || {},
              cosmetics: (this.players[sess.token] || {}).cosmetics || [],
              rank: rankOf(this.players[sess.token] || {}).name,
+             invites: (this.players[sess.token] || {}).invites || 0,
+             awards: (this.players[sess.token] || {}).awards || {},
+             goldBorder: (this.players[sess.token] || {}).goldBorderSeason === this.season,
              troops: this.players[sess.token] ? this.regenTroops(this.players[sess.token]) : 0,
              troopCap: rankOf(this.players[sess.token] || {}).troops },
       ranking: this.rankingOf(this.owner).slice(0, 5),
+      countyPanel: this.countyPanel(sess.faction),
+      seasonLabel: seasonLabel(this.season),
+      seasonEndsAt: seasonEndsAt(this.season),
+      weeklyEndsAt: weekEndsAt(Date.now()),
+      ally: this.allyState(),
       serverTime: Date.now(),
     };
   }
@@ -202,14 +382,22 @@ export class WarRoom {
     };
     // Season hometown lock: first home this season wins.
     const rec = this.players[token];
-    if (rec) { rec.coins ??= 50; rec.exp ??= 0; rec.titles ??= []; rec.items ??= { heal: 1, double: 0 }; rec.cosmetics ??= []; rec.nightly ??= 0; rec.battleDays ??= []; rec.troops ??= 50; rec.troopsAt ??= Date.now(); }
+    if (rec) { rec.coins ??= 50; rec.exp ??= 0; rec.titles ??= []; rec.items ??= { heal: 1, double: 0 }; rec.cosmetics ??= []; rec.nightly ??= 0; rec.battleDays ??= []; rec.troops ??= 50; rec.troopsAt ??= Date.now(); rec.invites ??= 0; rec.awards ??= {}; rec.captures ??= {}; }
     if (rec && rec.season === this.season && rec.home !== home) {
       sess.home = rec.home; sess.faction = TOWNS[rec.home][1];
     } else if (!rec || rec.season !== this.season) {
-      this.players[token] = { name, home, season: this.season, contrib: 0, captures: {}, coins: 50, exp: 0, titles: [], items: { heal: 1, double: 0 }, cosmetics: [], nightly: 0, lastNightly: null, battleDays: [], troops: 50, troopsAt: Date.now() };
+      this.players[token] = { name, home, season: this.season, contrib: 0, captures: {}, coins: 50, exp: 0, titles: [], items: { heal: 1, double: 0 }, cosmetics: [], nightly: 0, lastNightly: null, battleDays: [], troops: 50, troopsAt: Date.now(), invites: 0, awards: {} };
     } else {
       rec.name = name;
     }
+    // 邀請落地：帶 inv 參數進站先登記待結算，完成第一場才發獎（防自邀在結算時驗）
+    const invCode = (url.searchParams.get("inv") || "").slice(0, 32);
+    const myRec = this.players[token];
+    if (invCode && myRec && !myRec.invitedBy && !myRec.inviteSettled) {
+      const inviterTok = this.inviteCodes[invCode];
+      if (inviterTok && inviterTok !== token) myRec.pendingInvite = invCode;
+    }
+    if (myRec) myRec.ipHash = ipHash;
     this.state.acceptWebSocket(server);
     server.serializeAttachment({ token, name: sess.name, home: sess.home, faction: sess.faction, ipHash, spectator });
     this.sessions.set(server, sess);
@@ -248,6 +436,14 @@ export class WarRoom {
     if (msg.type === "hit") this.handleHit(ws, sess, msg);
     else if (msg.type === "shout") this.handleShout(ws, sess, msg);
     else if (msg.type === "buy") this.handleBuy(ws, sess, msg);
+    else if (msg.type === "deposit") this.handleDeposit(ws, sess, msg);
+    else if (msg.type === "abandon") this.handleAbandon(ws, sess, msg);
+    else if (msg.type === "governor") this.handleGovernor(ws, sess, msg);
+    else if (msg.type === "ally-propose") this.handleAllyPropose(ws, sess, msg);
+    else if (msg.type === "ally-vote") this.handleAllyVote(ws, sess, msg);
+    else if (msg.type === "ally-exit") this.handleAllyExit(ws, sess, msg);
+    else if (msg.type === "invite-register") this.handleInviteRegister(ws, sess, msg);
+    else if (msg.type === "invite-claim") this.handleInviteClaim(ws, sess, msg);
   }
 
   handleHit(ws, sess, msg) {
@@ -278,7 +474,11 @@ export class WarRoom {
       const heal = BASE_DMG * clicks * (idx === sess.home ? 1.5 : 1);
       const before = this.hp[idx];
       this.hp[idx] = Math.min(MAX_HP, this.hp[idx] + heal);
-      if (this.hp[idx] > before && rec && rec.contrib < CONTRIB_CAP) { rec.contrib += 1; rec.nightly = (rec.nightly||0)+1; }
+      if (this.hp[idx] > before && rec && rec.contrib < CONTRIB_CAP) { rec.contrib += 1; rec.nightly = (rec.nightly||0)+1; rec.weekly = (rec.weekly||0)+1; }
+      // 守家判定：鄉鎮正被打（10 秒內挨打）且血量危急時補血，計一次守家
+      if (rec && before < 45 && now - (this.lastHitAt[idx] || 0) < 10000 && this.hp[idx] > before) {
+        rec.nightlyDefend = (rec.nightlyDefend || 0) + 1;
+      }
       this.dirty.add(idx); this.version++;
       this.scheduleBroadcast();
       return;
@@ -288,6 +488,10 @@ export class WarRoom {
     const exile = territory === 0 && (idx === sess.home || TOWNS[idx][2].includes(sess.home));
     if (!borders && !exile) return reject("not-adjacent");
     if (now < this.protectedUntil[idx]) return reject("protected");
+    const cf = this.ceasefireBetween(faction, this.owner[idx], now);
+    if (cf) return reject(cf === "ally" ? "ally" : "ceasefire");
+    const ab = (this.abandoned || {})[idx];
+    if (ab && ab.by === faction && ab.until > now) return reject("abandon-cooldown");
 
     // Computer pure defense: heal since last hit, weaker with more real defenders.
     const defender = this.owner[idx];
@@ -299,8 +503,14 @@ export class WarRoom {
     const garrison = [...this.sessions.values()]
       .filter(x => !x.spectator && x.home === idx)
       .reduce((sum, x) => sum + Math.min(200, (this.players[x.token] || {}).troops || 0), 0);
-    const healRate = (20 * Math.max(0, 1 - defendersOnline / 20) + Math.min(10, garrison / 50))
-      * Math.max(0.55, Math.min(1.15, 38 / Math.max(1, defTerritory))) * fatigue;
+    const govTok = (this.governors || {})[idx];
+    const govOnline = govTok && [...this.sessions.values()].some(x => x.token === govTok && !x.spectator);
+    const tierFactor = TIER_HEAL[this.tierOf(idx)];
+    const fullBonus = this.fullCountiesOf(defender).includes(TOWNS[idx][1]) ? 1.1 : 1;
+    const healRate = (20 * Math.max(0, 1 - defendersOnline / 20) + Math.min(10, garrison / 50)
+      + (govOnline ? 5 : 0))
+      * Math.max(0.55, Math.min(1.15, 38 / Math.max(1, defTerritory))) * fatigue
+      * tierFactor * fullBonus;
     if (this.lastHitAt[idx]) {
       const elapsed = Math.min(1, (now - this.lastHitAt[idx]) / 1000);
       this.hp[idx] = Math.min(MAX_HP, this.hp[idx] + healRate * elapsed);
@@ -338,8 +548,26 @@ export class WarRoom {
         const n = (rec.captures[idx] || 0) + 1;
         rec.captures[idx] = n;
         const gain = Math.round(10 * Math.pow(0.5, n - 1));
-        rec.contrib += gain; rec.nightly = (rec.nightly||0) + gain;
+        rec.contrib += gain; rec.nightly = (rec.nightly||0) + gain; rec.weekly = (rec.weekly||0) + gain;
         rec.coins = (rec.coins||0) + 14; rec.exp = (rec.exp||0) + 20;
+        rec.nightlyCaptures = (rec.nightlyCaptures || 0) + 1;
+        // 攻城稅：每攻下一區 2 金幣入縣市金庫，付領地維護
+        this.treasury[faction] = (this.treasury[faction] || 0) + 2;
+        // 搶回獎：奪回本縣市原鄉鎮
+        if (TOWNS[idx][1] === faction) {
+          rec.awards = rec.awards || {};
+          rec.awards.reclaim = (rec.awards.reclaim || 0) + 1;
+          rec.coins += 30;
+          this.events.push({ kind: "reclaim", idx, town: TOWNS[idx][0], by: sess.name, at: now });
+        }
+        // 郡縣治理：攻下整縣市給治理稱號
+        if (this.fullCountiesOf(faction).includes(TOWNS[idx][1])) {
+          const title = COUNTIES[TOWNS[idx][1]] + "治理者";
+          if (!rec.titles.includes(title)) rec.titles.push(title);
+          this.events.push({ kind: "full-county", county: COUNTIES[TOWNS[idx][1]],
+            to: COUNTIES[faction], by: sess.name, at: now });
+        }
+        this.settleInvite(sess, rec);
       }
       this.lossLog.push({ faction: from, idx, town: TOWNS[idx][0], by: sess.name, byCounty: COUNTIES[faction], at: now });
       if (this.lossLog.length > 200) this.lossLog.splice(0, this.lossLog.length - 200);
@@ -350,6 +578,241 @@ export class WarRoom {
       this.persist();
     }
     this.scheduleBroadcast();
+  }
+
+
+  // ---- 領地後期：金庫/放棄/守將 ----
+  handleDeposit(ws, sess, msg) {
+    const rec = this.players[sess.token];
+    const amount = Math.max(0, Math.min(10000, msg.amount | 0));
+    if (!rec || amount < 1) return ws.send(JSON.stringify({ type: "reject", reason: "bad-amount" }));
+    if ((rec.coins || 0) < amount) return ws.send(JSON.stringify({ type: "reject", reason: "no-coins" }));
+    rec.coins -= amount;
+    this.treasury[sess.faction] = (this.treasury[sess.faction] || 0) + amount;
+    this.persist();
+    ws.send(JSON.stringify({ type: "deposited", amount, coins: rec.coins,
+      countyPanel: this.countyPanel(sess.faction) }));
+  }
+
+  handleAbandon(ws, sess, msg) {
+    const idx = msg.idx | 0;
+    const now = Date.now();
+    const reject = reason => ws.send(JSON.stringify({ type: "reject", reason }));
+    if (idx < 0 || idx >= N || this.owner[idx] !== sess.faction) return reject("not-yours");
+    const tier = this.tierOf(idx);
+    if (tier === "core") return reject("core-town"); // 核心區不可放棄，收縮防線只放邊境/飛地
+    if (Object.values(this.players).some(r => r.home === idx && r.season === this.season))
+      return reject("someones-home");
+    const from = this.owner[idx];
+    this.owner[idx] = TOWNS[idx][1]; // 歸還原縣市
+    this.hp[idx] = CAPTURE_HP;
+    this.abandoned[idx] = { by: from, until: now + ABANDON_COOLDOWN_MS };
+    delete this.governors[idx];
+    this.dirty.add(idx); this.version++;
+    this.events.push({ kind: "abandon", idx, town: TOWNS[idx][0],
+      from: COUNTIES[from], to: COUNTIES[this.owner[idx]], by: sess.name, at: now });
+    this.persist();
+    ws.send(JSON.stringify({ type: "abandoned", idx, town: TOWNS[idx][0],
+      cooldownMs: ABANDON_COOLDOWN_MS, countyPanel: this.countyPanel(sess.faction) }));
+    this.scheduleBroadcast();
+  }
+
+  handleGovernor(ws, sess, msg) {
+    const idx = msg.idx | 0;
+    const rec = this.players[sess.token];
+    const reject = reason => ws.send(JSON.stringify({ type: "reject", reason }));
+    if (!rec || idx < 0 || idx >= N || this.owner[idx] !== sess.faction) return reject("not-yours");
+    if (rankOf(rec).troops < 350) return reject("rank-too-low"); // 連長以上才能任守將
+    this.governors[idx] = sess.token;
+    this.persist();
+    ws.send(JSON.stringify({ type: "governor-ok", idx, town: TOWNS[idx][0],
+      note: "你守這區時守軍回補 +5/秒" }));
+    this.events.push({ kind: "governor", idx, town: TOWNS[idx][0], by: sess.name, at: Date.now() });
+    this.scheduleBroadcast();
+  }
+
+  // ---- 聯盟投票伺服器結算 ----
+  handleAllyPropose(ws, sess, msg) {
+    const now = Date.now();
+    const to = msg.to | 0;
+    const from = sess.faction;
+    const reject = reason => ws.send(JSON.stringify({ type: "reject", reason }));
+    if (to < 0 || to >= COUNTIES.length || to === from) return reject("bad-county");
+    if (this.isAlly(from, to)) return reject("already-ally");
+    if ((this.allyCooldownUntil[from] || 0) > now) return reject("ally-cooldown");
+    if (this.proposals.some(p => p.status === "voting" && (p.from === from || p.to === from)))
+      return reject("proposal-pending");
+    const groupOf = c => (this.alliances.find(a => a.members.includes(c)) || { members: [c] }).members;
+    const merged = [...new Set([...groupOf(from), ...groupOf(to)])];
+    if (merged.length > 3) return reject("ally-full");
+    const territory = merged.reduce((sum, c) => sum + this.owner.filter(o => o === c).length, 0);
+    if (territory > N * 0.4) return reject("ally-too-big");
+    const ranking = this.rankingOf(this.owner);
+    const top2 = ranking.slice(0, 2).map(r => COUNTIES.indexOf(r.county));
+    if (top2.includes(from) && top2.includes(to)) return reject("top2-no-ally");
+    const proposal = {
+      id: "ally" + now.toString(36) + Math.floor(Math.random() * 1e4).toString(36),
+      kind: "ally", from, to, createdAt: now, endsAt: now + ALLY_VOTE_MS,
+      votes: {}, status: "voting", proposer: sess.token,
+    };
+    this.proposals.push(proposal);
+    this.allyCooldownUntil[from] = now + ALLY_PROPOSE_COOLDOWN_MS;
+    this.events.push({ kind: "ally-propose", from: COUNTIES[from], to: COUNTIES[to],
+      by: sess.name, at: now });
+    this.persist();
+    ws.send(JSON.stringify({ type: "ally-proposed", id: proposal.id, ally: this.allyState() }));
+    this.scheduleBroadcast();
+  }
+
+  handleAllyExit(ws, sess, msg) {
+    const now = Date.now();
+    const from = sess.faction;
+    const reject = reason => ws.send(JSON.stringify({ type: "reject", reason }));
+    const alliance = this.alliances.find(a => a.members.includes(from));
+    if (!alliance) return reject("no-alliance");
+    if (now - alliance.since < ALLY_MIN_MS) return reject("ally-too-young");
+    if (this.proposals.some(p => p.status === "voting" && p.from === from))
+      return reject("proposal-pending");
+    const proposal = {
+      id: "exit" + now.toString(36), kind: "exit", from,
+      to: alliance.members.find(m => m !== from),
+      createdAt: now, endsAt: now + ALLY_VOTE_MS, votes: {}, status: "voting",
+      proposer: sess.token,
+    };
+    this.proposals.push(proposal);
+    this.persist();
+    ws.send(JSON.stringify({ type: "ally-proposed", id: proposal.id, ally: this.allyState() }));
+    this.scheduleBroadcast();
+  }
+
+  handleAllyVote(ws, sess, msg) {
+    const now = Date.now();
+    const reject = reason => ws.send(JSON.stringify({ type: "reject", reason }));
+    const p = this.proposals.find(x => x.id === msg.id && x.status === "voting");
+    if (!p) return reject("no-proposal");
+    if (sess.faction !== p.from && sess.faction !== p.to) return reject("not-your-vote");
+    if (p.kind === "exit" && sess.faction !== p.from) return reject("not-your-vote");
+    const rec = this.players[sess.token];
+    if (!rec || ((rec.battleDays || []).length === 0 && (rec.contrib || 0) <= 0))
+      return reject("no-battle-record");
+    // 同 IP 多帳號只算一票
+    for (const tok of Object.keys(p.votes)) {
+      if (tok !== sess.token && this.players[tok] && this.players[tok].ipHash &&
+          this.players[tok].ipHash === sess.ipHash &&
+          TOWNS[this.players[tok].home][1] === sess.faction)
+        return reject("same-ip-vote");
+    }
+    p.votes[sess.token] = !!msg.yes; // 改票只算最後一票
+    this.resolveProposal(p, now);
+    this.persist();
+    ws.send(JSON.stringify({ type: "ally-voted", id: p.id, status: p.status, ally: this.allyState() }));
+    this.scheduleBroadcast();
+  }
+
+  resolveProposal(p, now) {
+    if (p.status !== "voting") return;
+    const counts = this.voteCounts(p);
+    const sides = p.kind === "exit" ? [counts.from] : [counts.from, counts.to];
+    // 提前結算：任一邊反對過半 eligible 直接否決；兩邊同意都過半 eligible 直接通過
+    const earlyFail = sides.some(c => c.no > c.eligible / 2);
+    const earlyPass = sides.every(c => c.yes > c.eligible / 2 && c.yes >= c.turnoutMin);
+    let passed = null;
+    if (earlyPass) passed = true;
+    else if (earlyFail) passed = false;
+    else if (now >= p.endsAt) {
+      passed = sides.every(c => (c.yes + c.no) >= c.turnoutMin && c.yes > c.no);
+    }
+    if (passed === null) return;
+    p.status = passed ? "passed" : "rejected";
+    p.resolvedAt = now;
+    if (!passed) {
+      this.events.push({ kind: "ally-rejected", from: COUNTIES[p.from], to: COUNTIES[p.to], at: now });
+      return;
+    }
+    if (p.kind === "exit") {
+      const alliance = this.alliances.find(a => a.members.includes(p.from));
+      if (alliance) {
+        alliance.members = alliance.members.filter(m => m !== p.from);
+        if (alliance.members.length < 2)
+          this.alliances = this.alliances.filter(a => a !== alliance);
+      }
+      for (const m of this.alliesOf(p.from)) { /* 已移除，緩衝對象用 p.to */ }
+      this.ceasefires.push({ a: p.from, b: p.to, until: now + ALLY_EXIT_CEASEFIRE_MS });
+      this.allyCooldownUntil[p.from] = now + ALLY_EXIT_COOLDOWN_MS;
+      this.events.push({ kind: "ally-exit", from: COUNTIES[p.from], to: COUNTIES[p.to], at: now });
+    } else {
+      const groupOf = c => this.alliances.find(a => a.members.includes(c));
+      const ga = groupOf(p.from), gb = groupOf(p.to);
+      const members = [...new Set([...(ga ? ga.members : [p.from]), ...(gb ? gb.members : [p.to])])];
+      this.alliances = this.alliances.filter(a => a !== ga && a !== gb);
+      this.alliances.push({ members, since: now });
+      this.events.push({ kind: "ally-formed", members: members.map(m => COUNTIES[m]), at: now });
+    }
+  }
+
+  resolveExpiredProposals(now) {
+    for (const p of this.proposals) if (p.status === "voting" && now >= p.endsAt) this.resolveProposal(p, now);
+    this.proposals = this.proposals.filter(p => p.status === "voting" || now - (p.resolvedAt || 0) < 86400e3);
+    this.ceasefires = this.ceasefires.filter(c => c.until > now);
+  }
+
+  // ---- 邀請獎勵伺服器結算 ----
+  handleInviteRegister(ws, sess, msg) {
+    const code = String(msg.code || "").slice(0, 32);
+    if (!/^[a-z0-9]{4,32}$/i.test(code)) return ws.send(JSON.stringify({ type: "reject", reason: "bad-code" }));
+    const owner = this.inviteCodes[code];
+    if (owner && owner !== sess.token) return ws.send(JSON.stringify({ type: "reject", reason: "code-taken" }));
+    this.inviteCodes[code] = sess.token;
+    this.persist();
+    ws.send(JSON.stringify({ type: "invite-registered", code,
+      invites: (this.players[sess.token] || {}).invites || 0 }));
+  }
+
+  handleInviteClaim(ws, sess, msg) {
+    const code = String(msg.code || "").slice(0, 32);
+    const rec = this.players[sess.token];
+    const inviterTok = this.inviteCodes[code];
+    if (!rec || !inviterTok || inviterTok === sess.token)
+      return ws.send(JSON.stringify({ type: "reject", reason: "bad-invite" }));
+    if (rec.invitedBy || rec.inviteSettled)
+      return ws.send(JSON.stringify({ type: "reject", reason: "already-claimed" }));
+    rec.pendingInvite = code;
+    this.persist();
+    ws.send(JSON.stringify({ type: "invite-claimed", note: "完成第一場（攻下任一鄉鎮）雙方得獎" }));
+  }
+
+  settleInvite(sess, rec) {
+    if (!rec || rec.inviteSettled || !rec.pendingInvite) return;
+    const inviterTok = this.inviteCodes[rec.pendingInvite];
+    const inviter = inviterTok && this.players[inviterTok];
+    rec.inviteSettled = true;
+    const code = rec.pendingInvite;
+    delete rec.pendingInvite;
+    if (!inviter || inviterTok === sess.token) return;
+    if (inviter.ipHash && sess.ipHash && inviter.ipHash === sess.ipHash) {
+      this.events.push({ kind: "invite-rejected-self", by: sess.name, at: Date.now() });
+      return; // 同 IP 自邀不發獎
+    }
+    rec.invitedBy = inviterTok;
+    for (const r of [rec, inviter]) {
+      r.coins = (r.coins || 0) + INVITE_REWARD.coins;
+      r.items = r.items || { heal: 0, double: 0 };
+      r.items.heal = (r.items.heal || 0) + INVITE_REWARD.heal;
+      r.items.double = (r.items.double || 0) + INVITE_REWARD.double;
+    }
+    inviter.invites = (inviter.invites || 0) + 1;
+    if (inviter.invites >= 1 && !inviter.titles.includes("招募者")) inviter.titles.push("招募者");
+    this.events.push({ kind: "invite-settled", by: sess.name,
+      inviter: inviter.name, invites: inviter.invites, at: Date.now() });
+    for (const [peer, s] of this.sessions) {
+      if (s.token === sess.token || s.token === inviterTok) {
+        try { peer.send(JSON.stringify({ type: "invite-settled",
+          coins: (this.players[s.token] || {}).coins,
+          invites: (this.players[s.token] || {}).invites || 0,
+          reward: INVITE_REWARD })); } catch {}
+      }
+    }
+    this.persist();
   }
 
   static SHOP = {
@@ -397,11 +860,60 @@ export class WarRoom {
     const dateKey = tpe.toISOString().slice(0, 10);
     const hour = tpe.getUTCHours();
     if (hour < 22 && hour >= 20) return; // battle in progress
+    this.resolveExpiredProposals(Date.now());
+    // 每週小結算（週一台北時間切換，冪等：同一週只結一次）
+    const wk = weekKey(Date.now());
+    if (!this.lastWeekly) this.lastWeekly = wk;
+    else if (this.lastWeekly !== wk) {
+      const settledWeek = this.lastWeekly;
+      this.lastWeekly = wk;
+      let mvpW = null;
+      for (const rec of Object.values(this.players)) {
+        if ((rec.weekly || 0) >= 10) {
+          rec.coins = (rec.coins || 0) + rec.weekly;       // 金幣 = 週貢獻×1
+          rec.exp = (rec.exp || 0) + rec.weekly * 2;
+          if (!mvpW || rec.weekly > mvpW.weekly) mvpW = rec;
+        }
+        rec.weekly = 0;
+      }
+      if (mvpW) {
+        mvpW.awards = mvpW.awards || {};
+        mvpW.awards.weeklyMvp = (mvpW.awards.weeklyMvp || 0) + 1;
+        mvpW.coins = (mvpW.coins || 0) + 100;
+        const t = settledWeek.slice(5) + " 週MVP";
+        if (!mvpW.titles.includes(t)) mvpW.titles.push(t);
+      }
+      this.events.push({ kind: "weekly-settled", week: settledWeek, at: Date.now() });
+      this.persist();
+    }
+    // 領地維護：每日從縣市金庫扣款；付不起邊境/飛地守軍衰弱（不沒收）
+    if (this.lastMaintenance !== dateKey) {
+      this.lastMaintenance = dateKey;
+      for (let c = 0; c < COUNTIES.length; c++) {
+        const cost = this.maintenanceCost(c);
+        if (cost <= 0) continue;
+        const paid = Math.min(this.treasury[c] || 0, cost);
+        this.treasury[c] = (this.treasury[c] || 0) - paid;
+        if (paid < cost) {
+          const tiers = this.tiersOf(c);
+          for (const [idx, tier] of Object.entries(tiers)) {
+            if (tier !== "core") {
+              this.hp[idx] = Math.max(10, this.hp[idx] - 10);
+              this.dirty.add(+idx);
+            }
+          }
+          this.events.push({ kind: "maintenance-short", county: COUNTIES[c],
+            cost, paid, at: Date.now() });
+        }
+      }
+      this.persist();
+    }
     let changed = false;
     const ranking = this.rankingOf(this.owner);
     const winner = ranking[0].county;
     for (const rec of Object.values(this.players)) {
       if (rec.lastNightly === dateKey) continue;
+      rec._mvpScore = rec.nightly || 0;
       if ((rec.nightly || 0) >= 10) {
         rec.coins = (rec.coins || 0) + rec.nightly * 2;
         rec.exp = (rec.exp || 0) + rec.nightly * 3;
@@ -411,8 +923,30 @@ export class WarRoom {
         }
         changed = true;
       }
-      rec.nightly = 0;
+      // 守家獎：當晚守家補血 >=3 次
+      if ((rec.nightlyDefend || 0) >= 3) {
+        rec.awards = rec.awards || {};
+        rec.awards.defend = (rec.awards.defend || 0) + 1;
+        rec.coins = (rec.coins || 0) + 50;
+        const t = dateKey.slice(5) + " 守家成功";
+        if (!rec.titles.includes(t)) rec.titles.push(t);
+        changed = true;
+      }
+      rec.nightly = 0; rec.nightlyDefend = 0; rec.nightlyCaptures = 0;
       rec.lastNightly = dateKey;
+    }
+    // MVP：當晚貢獻最高且達門檻者
+    const mvp = Object.values(this.players)
+      .filter(r => r.lastNightly === dateKey && (r._mvpScore || 0) >= 10)
+      .sort((a, b) => b._mvpScore - a._mvpScore)[0];
+    if (mvp && mvp._mvpDate !== dateKey) {
+      mvp._mvpDate = dateKey;
+      mvp.awards = mvp.awards || {};
+      mvp.awards.mvp = (mvp.awards.mvp || 0) + 1;
+      mvp.coins = (mvp.coins || 0) + 50;
+      const t = dateKey.slice(5) + " MVP";
+      if (!mvp.titles.includes(t)) mvp.titles.push(t);
+      changed = true;
     }
     if (changed) this.persist();
   }
@@ -431,7 +965,7 @@ export class WarRoom {
       hp: Math.round(this.hp[idx]), by: sess.name, at: now,
     };
     for (const [peer, s] of this.sessions) {
-      if (s.faction === sess.faction && peer !== ws) {
+      if ((s.faction === sess.faction || this.isAlly(sess.faction, s.faction)) && peer !== ws) {
         try { peer.send(JSON.stringify(note)); } catch {}
       }
     }
@@ -458,6 +992,8 @@ export class WarRoom {
           type: "delta", version: this.version, changed, events,
           online: { total: oc.total, county: oc.byCounty[s.faction] || 0, town: oc.byTown[s.home] || 0 },
           ranking: this.rankingOf(this.owner).slice(0, 5),
+          countyPanel: this.countyPanel(s.faction),
+          ally: this.allyState(),
         }));
       } catch { this.sessions.delete(ws); }
     }
