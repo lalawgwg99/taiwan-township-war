@@ -1,0 +1,254 @@
+// Local harness: full-flow tests against WarRoom with stubbed DO storage/WS.
+// Covers territory tiers, maintenance, abandon, alliance voting, invite settle.
+import fs from "node:fs";
+
+const src = fs.readFileSync(new URL("./worker-src.js", import.meta.url), "utf8")
+  .replace("__MAP_DATA__", fs.readFileSync(new URL("./map-data.json", import.meta.url), "utf8"));
+fs.writeFileSync("/tmp/worker-test.mjs", src);
+const { WarRoom } = await import("/tmp/worker-test.mjs");
+
+let assertCount = 0;
+function ok(cond, label) {
+  assertCount++;
+  if (!cond) { console.error("FAIL:", label); process.exitCode = 1; }
+  else console.log("ok:", label);
+}
+
+function makeRoom(saved) {
+  const store = new Map();
+  if (saved) store.set("room", saved);
+  const state = {
+    storage: {
+      get: async k => store.get(k),
+      put: async (k, v) => store.set(k, v),
+    },
+    acceptWebSocket() {},
+  };
+  const room = new WarRoom(state, {});
+  room._store = store;
+  return room;
+}
+function fakeWs() {
+  const ws = { msgs: [], send(m) { ws.msgs.push(JSON.parse(m)); },
+    serializeAttachment(a) { ws._att = a; }, deserializeAttachment() { return ws._att; },
+    close() {} };
+  return ws;
+}
+async function connect(room, token, home, name, extra = "") {
+  const ws = fakeWs();
+  room.sessions.set(ws, {
+    token, name, home, faction: JSON.parse(fs.readFileSync(new URL("./map-data.json", import.meta.url), "utf8")).towns[home][1],
+    ipHash: "ip-" + token, spectator: false, lastSeq: 0, lastBatchAt: 0, clicks: [], shoutAt: 0,
+  });
+  await room.load();
+  if (!room.players[token]) {
+    room.players[token] = { name, home, season: room.season, contrib: 0, captures: {},
+      coins: 50, exp: 0, titles: [], items: { heal: 1, double: 0 }, cosmetics: [],
+      nightly: 0, lastNightly: null, battleDays: [], troops: 50, troopsAt: Date.now(),
+      invites: 0, awards: {}, ipHash: "ip-" + token };
+  }
+  return ws;
+}
+const send = (room, ws, msg) => room.webSocketMessage(ws, JSON.stringify(msg));
+const last = (ws, type) => [...ws.msgs].reverse().find(m => m.type === type);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+// --- 1. tiers: exclave detection ---
+{
+  const room = makeRoom();
+  await room.load();
+  // Kaohsiung faction = 7. Give it a far exclave: 台東市 area idx 0 (county 0)
+  room.owner[0] = 7;
+  const tiers = room.tiersOf(7);
+  ok(tiers[0] === "exclave", "飛地判定：不相連領地=exclave");
+  ok(Object.values(tiers).includes("core"), "核心判定存在");
+  ok(Object.values(tiers).includes("border"), "邊境判定存在");
+  const panel = room.countyPanel(7);
+  ok(panel.exclave >= 1 && panel.dailyCost === Math.max(0, panel.territory - 38) * 2,
+    "縣市面板：飛地數與維護成本公式");
+  // exclave regen half vs core
+  room.hp[0] = 50; room.lastHitAt[0] = Date.now() - 61000;
+  const coreIdx = +Object.keys(tiers).find(i => tiers[i] === "core");
+  room.hp[coreIdx] = 50; room.lastHitAt[coreIdx] = Date.now() - 61000;
+  room.applyRegen(Date.now());
+  ok(Math.abs(room.hp[0] - 50.5) < 0.01, "飛地回補減半 (50->50.5): " + room.hp[0]);
+  ok(room.hp[coreIdx] > room.hp[0], "核心回補快於飛地: " + room.hp[coreIdx]);
+}
+
+// --- 2. maintenance deduction + decay when treasury short ---
+{
+  const room = makeRoom();
+  await room.load();
+  // Inflate Kaohsiung territory to 60 towns
+  let given = 0;
+  for (let i = 0; i < 368 && given < 25; i++) if (room.owner[i] !== 7) { room.owner[i] = 7; given++; }
+  const cost = room.maintenanceCost(7);
+  ok(cost > 0, "領地擴張後維護成本>0: " + cost);
+  room.treasury[7] = cost + 100;
+  room.lastMaintenance = "2000-01-01";
+  room.settleNightly();
+  // settleNightly skips during 20-22 Taipei; force by checking treasury change or note
+  const tpeHour = new Date(Date.now() + 8 * 3600e3).getUTCHours();
+  if (tpeHour >= 20 && tpeHour < 22) console.log("skip maintenance (battle hours)");
+  else {
+    ok(room.treasury[7] === 100, "維護費從金庫扣除: 剩 " + room.treasury[7]);
+    // now short treasury -> border decay, not confiscation
+    room.treasury[7] = 0; room.lastMaintenance = "2000-01-02";
+    const tiers = room.tiersOf(7);
+    const borderIdx = +Object.keys(tiers).find(i => tiers[i] === "border");
+    room.hp[borderIdx] = 80;
+    const ownerBefore = room.owner[borderIdx];
+    room.settleNightly();
+    ok(room.hp[borderIdx] === 70, "付不起維護：邊境守軍衰弱 -10");
+    ok(room.owner[borderIdx] === ownerBefore, "衰弱不沒收領地");
+    ok(room.events.some(e => e.kind === "maintenance-short"), "維護不足事件播報");
+  }
+}
+
+// --- 3. abandon flow + cooldown ---
+{
+  const room = makeRoom();
+  await room.load();
+  const ws = await connect(room, "ab1", 185, "放棄甲"); // 鳳山 高雄
+  // capture 萬丹(8) for Kaohsiung first (set owner directly, border town)
+  room.owner[8] = 7; room.hp[8] = 55;
+  ok(room.tierOf(8) === "border" || room.tierOf(8) === "exclave", "萬丹為邊境/飛地可放棄");
+  await send(room, ws, { type: "abandon", idx: 8 });
+  ok(last(ws, "abandoned")?.idx === 8, "放棄成功回覆");
+  ok(room.owner[8] === 1, "放棄後歸還原縣市屏東");
+  await sleep(1000);
+  await send(room, ws, { type: "hit", seq: 1, idx: 8, count: 1 });
+  ok(last(ws, "reject")?.reason === "abandon-cooldown", "放棄冷卻期內不可重攻");
+  // core town cannot abandon
+  const tiers = room.tiersOf(7);
+  const coreIdx = +Object.keys(tiers).find(i => tiers[i] === "core");
+  await send(room, ws, { type: "abandon", idx: coreIdx });
+  ok(last(ws, "reject")?.reason === "core-town", "核心區不可放棄");
+}
+
+// --- 4. alliance full flow: propose -> ceasefire -> both vote -> formed -> attack blocked ---
+{
+  const room = makeRoom();
+  await room.load();
+  // seed 5 eligible voters each side (contrib>0, battle record)
+  const khHomes = [185, 186, 190, 17, 155];       // 高雄 towns
+  const ptHomes = [8, 117, 120, 128, 172];        // 屏東 towns
+  const khWs = [], ptWs = [];
+  for (let i = 0; i < 5; i++) {
+    const ws = await connect(room, "kh" + i, khHomes[i], "高雄" + i);
+    room.players["kh" + i].contrib = 20; room.players["kh" + i].battleDays = ["2026-12-25"];
+    khWs.push(ws);
+    const ws2 = await connect(room, "pt" + i, ptHomes[i], "屏東" + i);
+    room.players["pt" + i].contrib = 20; room.players["pt" + i].battleDays = ["2026-12-25"];
+    ptWs.push(ws2);
+  }
+  await send(room, khWs[0], { type: "ally-propose", to: 1 });
+  const proposed = last(khWs[0], "ally-proposed");
+  ok(!!proposed?.id, "聯盟提案成立待投票");
+  // ceasefire during voting: kh attacks 萬丹(8, Pingtung) blocked
+  await sleep(1000);
+  await send(room, khWs[0], { type: "hit", seq: 1, idx: 8, count: 1 });
+  ok(last(khWs[0], "reject")?.reason === "ceasefire", "投票期間雙方停火");
+  // ineligible voter (no battle record)
+  const newWs = await connect(room, "newbie", 185, "新手");
+  await send(room, newWs, { type: "ally-vote", id: proposed.id, yes: true });
+  ok(last(newWs, "reject")?.reason === "no-battle-record", "無出戰紀錄不能投票");
+  for (const ws of khWs) await send(room, ws, { type: "ally-vote", id: proposed.id, yes: true });
+  for (const ws of ptWs) await send(room, ws, { type: "ally-vote", id: proposed.id, yes: true });
+  ok(room.alliances.length === 1 && room.alliances[0].members.includes(7) &&
+     room.alliances[0].members.includes(1), "雙方過半+達門檻，聯盟成立");
+  ok(room.events.some(e => e.kind === "ally-formed"), "聯盟成立事件");
+  await sleep(1000);
+  await send(room, khWs[0], { type: "hit", seq: 2, idx: 8, count: 1 });
+  ok(last(khWs[0], "reject")?.reason === "ally", "盟友互不攻擊（系統擋下）");
+  // exit too young
+  await send(room, khWs[0], { type: "ally-exit" });
+  ok(last(khWs[0], "reject")?.reason === "ally-too-young", "聯盟最短維持48小時不可退出");
+}
+
+// --- 5. invite settle + self-invite rejection ---
+{
+  const room = makeRoom();
+  await room.load();
+  const inviter = await connect(room, "inviter1", 185, "邀請者");
+  await send(room, inviter, { type: "invite-register", code: "twtest123" });
+  ok(last(inviter, "invite-registered")?.code === "twtest123", "邀請碼註冊");
+  const invitee = await connect(room, "invitee1", 185, "被邀者");
+  await send(room, invitee, { type: "invite-claim", code: "twtest123" });
+  ok(!!last(invitee, "invite-claimed"), "被邀者登記待結算");
+  const coinsBefore = room.players.invitee1.coins;
+  // invitee captures 萬丹 (weaken it first)
+  room.hp[8] = 5;
+  await sleep(1000);
+  await send(room, invitee, { type: "hit", seq: 1, idx: 8, count: 8 });
+  ok(room.owner[8] === 7, "被邀者完成第一場攻下萬丹");
+  ok(room.players.invitee1.coins >= coinsBefore + 100, "被邀者獎勵到帳 +100");
+  ok(room.players.inviter1.coins === 150, "邀請者獎勵到帳 50->150: " + room.players.inviter1.coins);
+  ok(room.players.inviter1.invites === 1, "邀請人數累計 1");
+  ok(room.players.inviter1.titles.includes("招募者"), "里程碑稱號招募者");
+  ok(!!last(invitee, "invite-settled"), "結算通知送達");
+  // reclaim award: invitee captured Pingtung town, not reclaim. Capture back own county:
+  room.owner[186] = 1; room.hp[186] = 5; // 大寮被屏東佔，搶回
+  await sleep(1000);
+  await send(room, invitee, { type: "hit", seq: 2, idx: 186, count: 8 });
+  ok(room.owner[186] === 7 && room.players.invitee1.awards.reclaim >= 1, "搶回獎判定");
+  // self invite same IP
+  const self1 = await connect(room, "self1", 185, "自邀甲");
+  room.players.self1.ipHash = "same-ip";
+  room.sessions.get(self1).ipHash = "same-ip";
+  await send(room, self1, { type: "invite-register", code: "twself99" });
+  const self2 = await connect(room, "self2", 185, "自邀乙");
+  room.players.self2.ipHash = "same-ip";
+  room.sessions.get(self2).ipHash = "same-ip";
+  await send(room, self2, { type: "invite-claim", code: "twself99" });
+  room.hp[117] = 5; // 屏東市? borders? use 萬丹 neighbor owned... 萬丹 now KH, 117 borders 8
+  await sleep(1000);
+  await send(room, self2, { type: "hit", seq: 1, idx: 117, count: 8 });
+  ok(room.players.self1.invites === 0, "同IP自邀不發獎不計人數");
+}
+
+// --- 6. deposit + governor ---
+{
+  const room = makeRoom();
+  await room.load();
+  const ws = await connect(room, "gov1", 185, "守將甲");
+  room.players.gov1.coins = 200;
+  await send(room, ws, { type: "deposit", amount: 80 });
+  ok(last(ws, "deposited")?.amount === 80 && room.treasury[7] === 80, "金幣存入金庫");
+  await send(room, ws, { type: "governor", idx: 185 });
+  ok(last(ws, "reject")?.reason === "rank-too-low", "軍階不足不能任守將");
+  room.players.gov1.contrib = 300;
+  room.players.gov1.battleDays = ["a", "b", "c"];
+  await send(room, ws, { type: "governor", idx: 185 });
+  ok(!!last(ws, "governor-ok"), "連長以上任守將成功");
+}
+
+console.log("TOTAL ASSERTS", assertCount, process.exitCode ? "WITH FAILURES" : "ALL PASS");
+
+// --- 7. monthly season + weekly settlement ---
+{
+  const room = makeRoom();
+  await room.load();
+  const ws = await connect(room, "wk1", 185, "週結算甲");
+  const snap = room.snapshotFor(room.sessions.get(ws));
+  ok(/^\d{4}-\d{2}$/.test(snap.seasonLabel), "賽季標籤自然月: " + snap.seasonLabel);
+  ok(snap.seasonEndsAt > Date.now() && snap.seasonEndsAt - Date.now() <= 31 * 86400e3,
+    "距季末在一個月內");
+  ok(snap.weeklyEndsAt > Date.now() && snap.weeklyEndsAt - Date.now() <= 7 * 86400e3,
+    "距週結算在一週內");
+  room.players.wk1.weekly = 40;
+  const coinsBefore = room.players.wk1.coins;
+  room.lastWeekly = "2000-01-03"; // pretend last week not settled
+  room.settleNightly();
+  const tpeHour = new Date(Date.now() + 8 * 3600e3).getUTCHours();
+  if (tpeHour >= 20 && tpeHour < 22) console.log("skip weekly (battle hours)");
+  else {
+    ok(room.players.wk1.coins === coinsBefore + 40 + 100,
+      "週結算發獎+週MVP: " + room.players.wk1.coins);
+    ok(room.players.wk1.weekly === 0, "週貢獻歸零");
+    const c2 = room.players.wk1.coins;
+    room.settleNightly();
+    ok(room.players.wk1.coins === c2, "週結算冪等不重發");
+  }
+}
+console.log("SEASON ASSERTS DONE", process.exitCode ? "WITH FAILURES" : "ALL PASS");
